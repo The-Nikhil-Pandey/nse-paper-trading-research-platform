@@ -1,10 +1,34 @@
 # Agent notes
 
+## Project (core idea - never lose this)
+Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner: Nikhil).
+- Every trading day before open: compute pivot levels (classic; fib/camarilla optional) from previous day,
+  build candidate setups (buy near support -> next resistance, sell near resistance, breakouts R1/S1),
+  score each with a **calibrated** ML probability (target hit before stop), and freeze suggestions with
+  side, entry + trigger rule, target, stop, R:R, qty, gross/cost/net expected profit, probability, reason, validity.
+- Abstain by default: only suggest if p >= 0.70 (tunable) AND net expected profit >= Rs 100 after all costs AND R:R >= min.
+- After close: resolve every suggestion (5m -> 60m -> 1d data; same-candle target+stop = loss, marked ambiguous),
+  realized net P&L after costs, mistake analysis with context, label ALL candidates (avoid selection bias),
+  retrain for next day (no look-ahead: today's data only affects tomorrow), version models, promote only if not worse.
+- Walk-forward validation; last 6 months held out once as final test; report CIs, expectancy, PF, drawdown, calibration.
+- Costs from config/costs.yaml (Angel One, every value VERIFY); CostCalculator interface (config now, Angel One API later).
+- DataProvider interface (yfinance now, Angel One SmartAPI in Phase 6). Nothing else imports yfinance.
+- Dashboard (Phase 5): FastAPI + React, overview, suggestions, charts with pivots, trade log CSV, performance,
+  calibration, mistakes, model versions, system health, go-live readiness checklist. Basic auth.
+- Decisions taken: intraday segment (square-off 15:15), Rs 1,00,000 notional/trade, max 2 open, 3 bps slippage,
+  08:45 frozen suggestions + 09:20 cancel-only open gate.
+- HARD RULE: LIVE_TRADING_ENABLED=false, no order execution code at all.
+- Phases: 1 data (done) -> 2 features/costs/model/report -> 3 suggestions/paper broker/resolution/mistakes ->
+  4 daily loop + versioning + deploy files -> 5 dashboard -> 6 Angel One + F&O (paper).
+
+## Environment
 - Python: `.venv` (3.12). Run tools via `.\.venv\Scripts\...` (Windows, PowerShell).
 - Tests: `.\.venv\Scripts\python -m pytest` (add `$env:PT_TEST_DB="1"` for live-DB tests).
 - Lint: `.\.venv\Scripts\ruff check src tests scripts`.
 - Migrations: `alembic revision --autogenerate -m "..."` then `pt db upgrade`. Ask the user before any destructive migration.
 - `.env` is gitignored and blocked from agent file tools; modify only via scripts, never print secrets.
-- Do NOT deploy to or modify the VPS until the user explicitly approves. Only MySQL access to `paper_trading`.
-- Paper trading only: never add order-placement code (tests/test_safety.py enforces this).
+- DB: remote MariaDB 10.11 on the VPS, database `paper_trading`, app user `pt_app` (limited to that DB).
+- Do NOT deploy the app to the VPS until the user explicitly approves. Never touch other databases/apps on it.
+- VPS security (done with owner approval): SSH keys only, fail2ban (sshd, mysqld-auth, recidive). Scripts in deploy/security.
+  Run remote scripts with: `(Get-Content x.sh -Raw) -replace "`r","" | ssh -o BatchMode=yes root@<vps> "bash -s"`.
 - PowerShell quoting breaks inline `python -c` with `@@`/`$`; write a script under `scripts/` instead.
