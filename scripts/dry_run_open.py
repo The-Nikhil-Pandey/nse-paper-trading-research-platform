@@ -29,7 +29,8 @@ try:
     f = _finalize_day(day, run_mode=mode)
     print("FINAL:", {k: v for k, v in f.items() if k != "trades"}, f.get("trades"))
     with session_scope() as s:
-        dd = s.execute(select(DayDecision).where(DayDecision.run_mode == mode, DayDecision.trade_date == day)).scalar_one()
+        dd = s.execute(select(DayDecision).where(DayDecision.run_mode == mode,
+                                                 DayDecision.trade_date == day)).scalar_one()
         print("DECISION:", dd.status, "|", dd.reason)
         n = s.execute(select(CandidateOutcome).join(DailyCandidate).where(
             DailyCandidate.run_mode == mode, DailyCandidate.trade_date == day)).scalars().all()
