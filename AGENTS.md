@@ -34,6 +34,10 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
   (dist committed, rebuild with `npm run build`). npm deps pinned to versions >= 7 days old
   (scripts/pick_versions.ps1). Deploy: pt-api.service + nginx deploy/nginx/trade.nikhil-pandey.in.conf + certbot.
   VPS: 2 GB swap added (approved); user chose NOT to stop any other app (master-admin uses ~2 GB in dev mode).
+- DEPLOYED to VPS 2026-11-06 (owner approved): /opt/paper-trading/app, user ptapp, 6 pt-*.timer + pt-api.service,
+  nginx conf.d/trade.nikhil-pandey.in.conf; pt-https.timer auto-runs certbot once the GoDaddy A record
+  `trade -> 72.62.135.252` resolves. Redeploy: `powershell -File deploy\push.ps1 -Server root@<vps>` (commit first).
+  Verify: deploy/verify_vps.sh. Local machine must NOT run scheduled jobs (VPS is the live runner).
 - Phases: 1 data (done) -> 2 features/costs/model/report (done) -> 3 suggestions/paper broker/resolution/mistakes (done) ->
   4 daily loop + versioning + deploy files -> 5 dashboard -> 6 Angel One + F&O (paper).
 
