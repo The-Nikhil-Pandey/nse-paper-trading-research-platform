@@ -4,7 +4,8 @@ Pivot-level trade setups + calibrated ML probability, with a daily learn-from-ou
 **PAPER TRADING ONLY.** `LIVE_TRADING_ENABLED` must be `false`; the app refuses to start otherwise and
 no order-execution code exists in this codebase (a unit test enforces this).
 
-Status: **Phase 3 complete** (suggestions, paper broker, outcome resolution, mistake analysis, replay mode).
+Status: **Phase 4 complete** (daily automation, retraining gate, alerts, backups, deploy files ready - not yet
+deployed). Phase 3 complete (suggestions, paper broker, outcome resolution, mistake analysis, replay mode).
 Honest results: `reports/phase2_report.md`, `reports/phase3_report.md`.
 
 Replay commands: `pt replay run START END`, `pt replay report`, `pt replay patterns`, `pt replay reset --yes`.
@@ -114,5 +115,50 @@ fail2ban-client unban --all                  # clear all bans
 ### Add a new device's key later
 On the VPS: `echo "<public key line>" >> /root/.ssh/authorized_keys` (only from an already-trusted session).
 
-## 7. Deployment (AlmaLinux)
-Prepared in Phase 4 under `deploy/` (systemd units + timers). **Not executed** until explicitly approved.
+## 7. Daily automation (Phase 4)
+
+| Time (IST, Mon-Fri) | Job | What it does |
+|---|---|---|
+| 08:30 | `pt job premarket` | download data (14 symbols), finish any unresolved past day, retrain, promotion gate |
+| 09:22 | `pt job open` | official open price, score candidates, FREEZE suggestions (or "no trade" + reason), Telegram |
+| every 5 min 09:00-15:55 | `pt job intraday` | advance live paper trades with completed 5m bars, alert on entry/exit |
+| 16:05 | `pt job postmarket` | download full day, final resolution with costs, label all candidates, mistakes, day summary |
+| 23:00 daily | `pt job backup` | gzipped mysqldump of `paper_trading` only, keeps 14 days |
+| every 30 min 07:00-23:30 | `pt job health` | data freshness + job status; alerts only when problems change |
+
+NSE holidays are skipped inside each job. Re-running a job never duplicates work (`job_runs` idempotency key).
+A failure alerts on Telegram, and systemd retries (every 3 min, up to 4 times).
+
+**Daily retraining + gate:** the challenger is trained on data before the last 40 trading days and scored on them.
+It is promoted only if it beats the base-rate Brier, is not worse than the promoted model's validation Brier
+by more than 0.01, uses >= 100 validation trades, and its training set did not shrink by more than 10%. Otherwise
+it is stored as `flagged` and you get an alert. Old non-promoted model binaries are pruned after 30 versions
+(metadata is kept forever).
+
+**Telegram alerts (free):** create a bot with @BotFather, send it any message, get your chat id from
+`https://api.telegram.org/bot<TOKEN>/getUpdates`, put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`,
+then run `pt job alert-test`.
+
+## 8. Deployment (AlmaLinux) - run ONLY when approved
+
+VPS resources (checked 2026-11-06): 2 CPUs, ~1.6 GB free RAM (other apps use 6 GB), Python 3.12, systemd 257.
+Measured peak memory of the heaviest step (dataset + 2 trainings) is ~950 MB; units are capped at
+MemoryHigh=1200M / MemoryMax=1800M / CPUQuota=150% so other apps are never starved.
+
+From the laptop (code must be committed):
+```powershell
+powershell -File deploy\push.ps1 -Server root@<vps-ip>
+```
+It ships `git archive HEAD`, writes a live `.env` (APP_ENV=live, DB_HOST=<vps ip>, admin creds removed, 0600),
+and runs `deploy/setup_almalinux.sh`: system user `ptapp`, venv in `/opt/paper-trading/app/.venv`,
+`pt db upgrade`, systemd `pt-job@.service` + 6 timers, logs in `/var/log/paper-trading`, backups in
+`/var/backups/paper-trading`.
+
+Useful on the VPS:
+```bash
+systemctl list-timers 'pt-*'                     # schedule
+journalctl -u pt-job@open -n 100                 # logs of one job
+sudo -u ptapp /opt/paper-trading/app/.venv/bin/pt job health
+systemctl disable --now pt-intraday.timer        # pause one job
+```
+Off-site backup copy (from the laptop): `scp root@<vps-ip>:/var/backups/paper-trading/*.sql.gz .\backups\`

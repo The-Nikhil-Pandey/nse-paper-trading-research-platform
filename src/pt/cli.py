@@ -124,6 +124,76 @@ def model_train(promote: bool = typer.Option(False), reason: str = typer.Option(
     typer.echo(f"saved {ver} (promoted={promote}) trained {m.train_range[0]}..{m.train_range[1]} n={m.n_train}")
 
 
+job_app = typer.Typer(no_args_is_help=True, help="Scheduled jobs (run by systemd timers on the VPS)")
+app.add_typer(job_app, name="job")
+
+
+def _day(d: str | None):
+    return date.fromisoformat(d) if d else None
+
+
+def _echo(r) -> None:
+    import json
+    typer.echo(json.dumps(r, indent=1, default=str)[:4000])
+
+
+@job_app.command("premarket")
+def job_premarket(day: str = typer.Option(None), no_retrain: bool = typer.Option(False)) -> None:
+    """~08:30: ingest data, catch up unresolved days, retrain + promotion gate."""
+    from pt.jobs.daily import premarket
+    _echo(premarket(_day(day), retrain=not no_retrain))
+
+
+@job_app.command("open")
+def job_open(day: str = typer.Option(None)) -> None:
+    """~09:22: read today's open and freeze today's suggestions."""
+    from pt.jobs.daily import open_job
+    _echo(open_job(_day(day)))
+
+
+@job_app.command("intraday")
+def job_intraday() -> None:
+    """Every 5 min in market hours: advance live paper trades."""
+    from pt.jobs.daily import intraday
+    _echo(intraday())
+
+
+@job_app.command("postmarket")
+def job_postmarket(day: str = typer.Option(None)) -> None:
+    """~16:05: ingest full day, final resolution with costs, label candidates, mistakes, summary."""
+    from pt.jobs.daily import postmarket
+    _echo(postmarket(_day(day)))
+
+
+@job_app.command("backup")
+def job_backup() -> None:
+    """Daily gzipped mysqldump of the project database (rotated)."""
+    from pt.jobs.maintenance import backup
+    _echo(backup())
+
+
+@job_app.command("health")
+def job_health() -> None:
+    """Data freshness + job status check; alerts when problems change."""
+    from pt.jobs.maintenance import health_job
+    _echo(health_job())
+
+
+@job_app.command("unit-failed")
+def job_unit_failed(unit: str) -> None:
+    """Called by systemd OnFailure: alert that a unit failed (covers crashes before the job runner starts)."""
+    from pt.alerts.notify import send
+    send(f"systemd unit failed: {unit}", f"check: journalctl -u {unit} -n 100", "error")
+
+
+@job_app.command("alert-test")
+def job_alert_test() -> None:
+    """Send a test alert (checks Telegram configuration)."""
+    from pt.alerts.notify import send
+    typer.echo("telegram sent" if send("test alert", "If you see this, alerts work.") else
+               "logged only (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set or unreachable)")
+
+
 replay_app = typer.Typer(no_args_is_help=True, help="Replay the full daily loop over past days")
 app.add_typer(replay_app, name="replay")
 

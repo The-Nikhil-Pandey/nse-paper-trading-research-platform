@@ -26,6 +26,10 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
   (bucketed 60 min) accepted (AUC 0.719->0.754); recency weighting rejected. Suggestions carry a model-derived
   valid window; p shown = min over window. Promoted: v20261105-215747-production. 6-month replay: 7 suggestions,
   1 filled. Late entries (after 11:00) fail strongly. Suggestions immutable via DB trigger.
+- Phase 4: `pt job premarket|open|intraday|postmarket|backup|health` (src/pt/jobs/daily.py, maintenance.py),
+  daily retrain + gate (src/pt/model/lifecycle.py), Telegram alerts, deploy/ (push.ps1, setup_almalinux.sh,
+  systemd). VPS: 2 CPU, ~1.6 GB free RAM -> units capped; peak job memory ~950 MB. Live DB_HOST = VPS public IP
+  (pt_app@'%'). Open price = official daily open (pre-open auction), not first 5m bar. NOT deployed yet.
 - Phases: 1 data (done) -> 2 features/costs/model/report (done) -> 3 suggestions/paper broker/resolution/mistakes (done) ->
   4 daily loop + versioning + deploy files -> 5 dashboard -> 6 Angel One + F&O (paper).
 

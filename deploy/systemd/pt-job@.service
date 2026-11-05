@@ -1,0 +1,28 @@
+[Unit]
+Description=Paper trading job: %i
+After=network-online.target mariadb.service
+Wants=network-online.target
+OnFailure=pt-failure-alert@%n.service
+StartLimitIntervalSec=7200
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+User=ptapp
+Group=ptapp
+WorkingDirectory=/opt/paper-trading/app
+ExecStart=/opt/paper-trading/app/.venv/bin/pt job %i
+Restart=on-failure
+RestartSec=180
+TimeoutStartSec=3600
+Nice=10
+# The VPS is shared with other apps: cap memory and CPU so a training run never starves them.
+MemoryHigh=1200M
+MemoryMax=1800M
+CPUQuota=150%
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/paper-trading /var/log/paper-trading /var/backups/paper-trading

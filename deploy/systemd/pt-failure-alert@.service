@@ -1,0 +1,8 @@
+[Unit]
+Description=Alert on failure of %i
+
+[Service]
+Type=oneshot
+User=ptapp
+WorkingDirectory=/opt/paper-trading/app
+ExecStart=/opt/paper-trading/app/.venv/bin/pt job unit-failed %i

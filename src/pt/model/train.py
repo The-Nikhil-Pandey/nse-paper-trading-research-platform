@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -22,7 +23,7 @@ log = logging.getLogger(__name__)
 CATEGORICAL = {"base_setup": None, "pivot_method": None, "symbol": None}
 DEFAULT_PARAMS = dict(objective="binary", learning_rate=0.03, n_estimators=300, num_leaves=15, max_depth=5,
                       min_child_samples=60, subsample=0.8, subsample_freq=1, colsample_bytree=0.7,
-                      reg_lambda=2.0, verbose=-1, random_state=42, n_jobs=4)
+                      reg_lambda=2.0, verbose=-1, random_state=42, n_jobs=max(1, min(4, os.cpu_count() or 1)))
 
 
 TRIGGER_COLS = ["entry_minutes"]

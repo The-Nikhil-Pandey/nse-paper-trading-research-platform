@@ -140,7 +140,7 @@ def load_context_eod() -> pd.DataFrame:
     return context_eod(ctx)
 
 
-def build_dataset(symbols: list[str] | None = None) -> pd.DataFrame:
+def build_dataset(symbols: list[str] | None = None, keep_untriggered: bool = False) -> pd.DataFrame:
     cfg = get_settings()
     cal, calc = get_calendar(), get_cost_calculator()
     trade = {s.code for s in cfg.symbols}
@@ -152,7 +152,16 @@ def build_dataset(symbols: list[str] | None = None) -> pd.DataFrame:
         if sd.d1.empty:
             log.warning("no daily data for %s; skipped", s)
             continue
-        parts.append(build_symbol_dataset(sd, cal, calc, cfg.strategy, cfg.strategy["pivot_methods"], ctx))
+        part = build_symbol_dataset(sd, cal, calc, cfg.strategy, cfg.strategy["pivot_methods"], ctx)
+        n_all = len(part)
+        if not keep_untriggered:              # only triggered candidates are ever trained on; saves ~60% memory
+            part = part[part["triggered"]]
+        fcols = part.select_dtypes("float64").columns.difference(
+            ["entry", "target", "stop", "atr", "open", "entry_price", "exit_price", "gross", "costs", "net"])
+        part[fcols] = part[fcols].astype("float32")
+        log.info("dataset %s: %d candidates, %d kept", s, n_all, len(part))
+        parts.append(part)
+        del sd
     df = pd.concat(parts, ignore_index=True)
     df["is_trade_symbol"] = df["symbol"].isin(trade)
     log.info("dataset: %d candidates, %d triggered", len(df), int(df["triggered"].sum()))

@@ -104,8 +104,8 @@ model:
     use_open: true
   trigger_bucket_minutes: 60       # entry time is bucketed (training labels mostly come from 60m bars)
   promotion:
-    validation_days: 60
-    max_brier_degradation: 0.01
+    validation_days: 40            # last N trading days held out to validate each day's challenger
+    max_brier_degradation: 0.01    # worse than the promoted model's validation Brier by more -> flagged
 
 costs:
   calculator: config               # config | angelone (Phase 6)
