@@ -80,5 +80,33 @@ All DB datetimes are UTC; `trade_date` is the IST session date. Daily bars are s
   (`ssh -L 3307:127.0.0.1:3306 root@<vps>` and `DB_HOST=127.0.0.1`, `DB_PORT=3307`), then firewall 3306.
 - On the VPS (`APP_ENV=live`) set `DB_HOST=127.0.0.1`.
 
-## 6. Deployment (AlmaLinux)
+## 6. VPS access hardening (applied 2026-11-05, scripts in `deploy/security/`)
+
+- SSH: **keys only** (`PasswordAuthentication no`, `PermitRootLogin prohibit-password`, `MaxAuthTries 3`),
+  config in `/etc/ssh/sshd_config.d/01-hardening.conf`. Allowed keys in `/root/.ssh/authorized_keys`:
+  `careerofnikhil@gmail.com (RSA) SHA256:Cn6TWI6/...` (main laptop) and `astrapeak@Nikhil (ED25519)`.
+  Backup of the previous state: `/root/security-backup-<timestamp>/` (contains `rollback.sh`).
+- fail2ban (firewalld rich rules): `sshd` and `mysqld-auth` jails ban an IP for 1h after 5 failures in 10 min,
+  doubling on each repeat (max 1 week). `recidive`: 3 bans in a day -> all ports blocked for 1 week.
+  The server's own IP, localhost and docker networks are never banned.
+
+### How to unblock (run on the VPS)
+```bash
+fail2ban-client status                       # list jails
+fail2ban-client status sshd                  # banned IPs for SSH (also: mysqld-auth, recidive)
+fail2ban-client set sshd unbanip 1.2.3.4     # unban one IP from one jail
+fail2ban-client unban 1.2.3.4                # unban an IP from every jail
+fail2ban-client unban --all                  # clear all bans
+```
+### If you are locked out of SSH yourself
+1. Your key never fails, so a ban is unlikely. If it happens: reconnect your mobile data / restart the router
+   (Jio gives a new IP, bans are per IP) or wait 1 hour.
+2. Hostinger hPanel -> VPS -> Manage -> **Web Console**. It is a serial console, not SSH, so it works even with
+   password SSH disabled and while banned. Log in with the Linux root password (reset it in hPanel if needed),
+   then run the unban commands above.
+3. Last resort, hPanel -> Settings: "Reset SSH configuration" / "Reset firewall", or Emergency mode.
+### Add a new device's key later
+On the VPS: `echo "<public key line>" >> /root/.ssh/authorized_keys` (only from an already-trusted session).
+
+## 7. Deployment (AlmaLinux)
 Prepared in Phase 4 under `deploy/` (systemd units + timers). **Not executed** until explicitly approved.
