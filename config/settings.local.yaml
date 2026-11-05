@@ -1,0 +1,4 @@
+# Overrides when APP_ENV=local (your PC). Code runs locally, DB is remote.
+app:
+  log_level: DEBUG
+  log_dir: logs

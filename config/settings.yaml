@@ -1,0 +1,68 @@
+# Base configuration. Environment-specific overrides live in settings.<APP_ENV>.yaml
+# and are deep-merged on top of this file.
+
+app:
+  timezone: Asia/Kolkata
+  log_level: INFO
+  log_dir: logs
+
+market:
+  exchange: NSE
+  calendar: XBOM            # exchange_calendars code; NSE and BSE share the trading calendar
+  session_open: "09:15"
+  session_close: "15:30"
+  square_off: "15:15"       # intraday positions are force-closed at this time
+
+symbols:
+  - code: HDFCBANK
+    yfinance: HDFCBANK.NS
+    angelone_token: null    # filled in Phase 6
+  - code: INFY
+    yfinance: INFY.NS
+    angelone_token: null
+
+data:
+  provider: yfinance        # yfinance | angelone (Phase 6)
+  history_years: 6          # >= 5 required; extra year gives indicator warm-up
+  intervals:
+    "1d":  {lookback_days: null}   # null = use history_years
+    "60m": {lookback_days: 729}    # yfinance limit ~730 days
+    "5m":  {lookback_days: 59}     # yfinance limit 60 days
+  retry:
+    attempts: 5
+    initial_wait_s: 2
+    max_wait_s: 60
+  validation:
+    outlier_return_sigma: 6.0      # daily |return| > N rolling sigmas is flagged
+    outlier_window: 60
+    max_intraday_gap_minutes: 15   # gap between consecutive 5m bars inside a session
+    min_intraday_completeness: 0.95  # fewer bars than this share of expected -> warning (else info)
+
+strategy:
+  segment: equity_intraday
+  pivot_methods: [classic, fibonacci, camarilla]
+  primary_pivot_method: classic
+  min_probability: 0.70
+  min_net_expected_profit: 100.0   # INR, after all costs
+  min_risk_reward: 1.0
+  capital_per_trade: 100000        # INR notional used to compute quantity
+  max_open_trades: 2
+  slippage_bps: 3                  # per side, applied to paper fills
+
+model:
+  algo: lightgbm
+  final_test_months: 6
+  walk_forward:
+    train_years: 3
+    test_months: 3
+  calibration: isotonic            # isotonic | sigmoid
+  promotion:
+    validation_days: 60
+    max_brier_degradation: 0.01
+
+costs:
+  calculator: config               # config | angelone (Phase 6)
+  file: config/costs.yaml
+
+paper:
+  live_status_poll_minutes: 5

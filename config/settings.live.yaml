@@ -1,0 +1,4 @@
+# Overrides when APP_ENV=live (the VPS). DB_HOST in .env should be 127.0.0.1 there.
+app:
+  log_level: INFO
+  log_dir: /var/log/paper-trading

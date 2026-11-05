@@ -1,0 +1,59 @@
+# Transaction cost rates per segment. ALL values are percentages of turnover unless the key says otherwise.
+# Every value is marked VERIFY: check against https://www.angelone.in/exchange-transaction-charges
+# Last checked by the system author: 2026-11-06 (Angel One pricing revision of 2025-11-17).
+#
+# Notes:
+#  - "side: sell" means the charge is applied only on the sell leg; "both" = buy and sell legs.
+#  - GST applies on (brokerage + exchange transaction charge + SEBI fee + IPFT). Not on STT or stamp duty.
+#  - Angel One's site quotes NSE cash transaction charge as 0.0030699%; that appears to be
+#    0.00297% exchange charge + 0.0001% IPFT, which is how it is split below (sum is identical).
+#  - For options, turnover for STT / transaction charges = premium x quantity.
+
+version: 2026-11-06
+gst_pct: 18.0                       # VERIFY
+
+segments:
+  equity_intraday:
+    brokerage:
+      flat_per_order: 20.0          # VERIFY  lower of Rs 20 or pct
+      pct_per_order: 0.1            # VERIFY
+      min_per_order: 5.0            # VERIFY
+    stt:          {pct: 0.025, side: sell}     # VERIFY
+    exchange_txn: {pct: 0.00297, side: both}   # VERIFY  NSE
+    ipft:         {pct: 0.0001, side: both}    # VERIFY  NSE investor protection fund (Rs 10/crore)
+    sebi:         {per_crore: 10.0, side: both} # VERIFY
+    stamp_duty:   {pct: 0.003, side: buy}      # VERIFY
+
+  equity_delivery:
+    brokerage:
+      flat_per_order: 20.0          # VERIFY
+      pct_per_order: 0.1            # VERIFY
+      min_per_order: 5.0            # VERIFY
+    stt:          {pct: 0.1, side: both}       # VERIFY
+    exchange_txn: {pct: 0.00297, side: both}   # VERIFY
+    ipft:         {pct: 0.0001, side: both}    # VERIFY
+    sebi:         {per_crore: 10.0, side: both} # VERIFY
+    stamp_duty:   {pct: 0.015, side: buy}      # VERIFY
+    dp_charge_per_sell_scrip: 20.0             # VERIFY  depository charge on delivery sells (incl. CDSL fee)
+
+  futures:
+    brokerage:
+      flat_per_order: 20.0          # VERIFY  flat Rs 20 per executed order
+      pct_per_order: null
+      min_per_order: null
+    stt:          {pct: 0.05, side: sell}      # VERIFY  revised in Union Budget 2026
+    exchange_txn: {pct: 0.00173, side: both}   # VERIFY  (site: 0.0018299% incl. IPFT)
+    ipft:         {pct: 0.0001, side: both}    # VERIFY
+    sebi:         {per_crore: 10.0, side: both} # VERIFY
+    stamp_duty:   {pct: 0.002, side: buy}      # VERIFY
+
+  options:
+    brokerage:
+      flat_per_order: 20.0          # VERIFY
+      pct_per_order: null
+      min_per_order: null
+    stt:          {pct: 0.15, side: sell}      # VERIFY  on premium; revised in Union Budget 2026
+    exchange_txn: {pct: 0.03542, side: both}   # VERIFY  on premium (site: 0.03552% incl. IPFT)
+    ipft:         {pct: 0.0001, side: both}    # VERIFY
+    sebi:         {per_crore: 10.0, side: both} # VERIFY
+    stamp_duty:   {pct: 0.003, side: buy}      # VERIFY

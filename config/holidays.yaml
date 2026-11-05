@@ -1,0 +1,7 @@
+# Manual overrides on top of the exchange_calendars XBOM calendar.
+# Use these when NSE announces a change that the library does not know yet.
+# Dates are YYYY-MM-DD in IST.
+extra_holidays: []        # e.g. ["2026-11-24"]  - market closed
+extra_trading_days: []    # e.g. special Saturday sessions
+# Muhurat trading sessions are short evening sessions; we do NOT trade them.
+skip_sessions: []

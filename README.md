@@ -1,0 +1,84 @@
+# NSE Paper Trading System (HDFCBANK, INFY)
+
+Pivot-level trade setups + calibrated ML probability, with a daily learn-from-outcomes loop.
+**PAPER TRADING ONLY.** `LIVE_TRADING_ENABLED` must be `false`; the app refuses to start otherwise and
+no order-execution code exists in this codebase (a unit test enforces this).
+
+Status: **Phase 1 complete** (skeleton, config, schema, data provider, download, validation).
+
+---
+
+## 1. Setup (local, Windows)
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\pip install -e ".[dev]"      # or: pip install -r requirements.lock && pip install -e . --no-deps
+python scripts\init_env.py                     # creates .env from .env.example with generated passwords
+# edit .env: DB_HOST, and DB_ADMIN_USER / DB_ADMIN_PASS temporarily
+.\.venv\Scripts\pt db bootstrap                # creates database `paper_trading` + limited user `pt_app`
+# now remove DB_ADMIN_* values from .env
+.\.venv\Scripts\pt db upgrade                  # Alembic migrations
+.\.venv\Scripts\pt data calendar               # NSE trading calendar table
+.\.venv\Scripts\pt data download               # 1d (6y), 60m (~730d), 5m (~60d) for all symbols
+.\.venv\Scripts\pt data validate               # re-validate what is stored
+.\.venv\Scripts\python -m pytest               # unit tests; PT_TEST_DB=1 also runs live-DB tests
+```
+
+## 2. Configuration
+
+| File | Purpose |
+|---|---|
+| `.env` (gitignored) | `APP_ENV` (local/live), `LIVE_TRADING_ENABLED=false`, DB credentials, future API secrets |
+| `config/settings.yaml` | symbols, intervals, look-backs, validation thresholds, strategy thresholds, model params |
+| `config/settings.<env>.yaml` | overrides deep-merged for `APP_ENV=local` or `live` |
+| `config/costs.yaml` | brokerage / STT / exchange / SEBI / stamp / GST per segment, every value marked **VERIFY** |
+| `config/holidays.yaml` | manual NSE holiday / special-session overrides |
+
+Switching data provider = `data.provider` in settings. Switching cost calculator = `costs.calculator`.
+
+## 3. Data design
+
+### Prices and corporate actions (important)
+yfinance does not provide truly unadjusted history. We store, per bar:
+- `open/high/low/close`: **split/bonus-adjusted, not dividend-adjusted** -> used for pivots and trade simulation.
+  Within one day all levels are consistent, which is all pivots need. Side effect: rupee costs for
+  pre-split days are computed on scaled prices (small, documented error; Angel One data can fix later).
+- `adj_close`: split **and** dividend adjusted -> used only for return/momentum features.
+- `corporate_actions` table: splits/bonuses and dividends (e.g. HDFCBANK 1:1 bonus, ex 2025-08-26).
+
+### Immutability and versioning
+`price_bars_raw` is **append-only** (DB triggers reject UPDATE/DELETE). If the provider changes a bar
+(re-adjustment, late volume correction) a new `version` row is inserted; the `price_bars` view exposes the
+latest version. Re-running a download with unchanged data inserts nothing (idempotent).
+Bars still forming at download time are never stored (daily bar only after 16:00 IST).
+
+### Validation (nothing silently ignored)
+Every run writes issues to `data_quality_issues`, linked to its `ingestion_runs` row:
+- **error** (row rejected): NaN prices, non-positive prices, OHLC inconsistency > 0.5%
+- **warning** (row kept, flagged): duplicates, missing sessions, bars on non-trading days, zero volume,
+  return outliers (> 6 rolling sigma), intraday gaps, incomplete sessions (< 95% of bars)
+- **info**: outliers explained by a split, known yfinance quirks (09:15 bar reports volume 0)
+
+### Timestamps
+All DB datetimes are UTC; `trade_date` is the IST session date. Daily bars are stamped at 09:15 IST.
+
+## 4. Commands
+
+| Command | What it does |
+|---|---|
+| `pt db bootstrap` | one-time: create DB + `pt_app` user (needs DB_ADMIN_* temporarily) |
+| `pt db upgrade` | apply migrations |
+| `pt db check` | connectivity + table list |
+| `pt data calendar` | upsert trading calendar |
+| `pt data download [--symbol X] [--interval 5m]` | download, validate, append |
+| `pt data validate` | re-validate stored bars |
+
+## 5. Security notes
+- The app connects as `pt_app`, which only has privileges on `paper_trading.*`.
+- The MySQL server (MariaDB 10.11) currently has **SSL disabled** and listens on `0.0.0.0:3306`: traffic,
+  including the password, crosses the internet in clear text. Recommended: SSH tunnel
+  (`ssh -L 3307:127.0.0.1:3306 root@<vps>` and `DB_HOST=127.0.0.1`, `DB_PORT=3307`), then firewall 3306.
+- On the VPS (`APP_ENV=live`) set `DB_HOST=127.0.0.1`.
+
+## 6. Deployment (AlmaLinux)
+Prepared in Phase 4 under `deploy/` (systemd units + timers). **Not executed** until explicitly approved.
