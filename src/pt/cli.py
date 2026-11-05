@@ -194,6 +194,13 @@ def job_alert_test() -> None:
                "logged only (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set or unreachable)")
 
 
+@app.command("dashboard")
+def dashboard() -> None:
+    """Run the dashboard API + web app on 127.0.0.1 (port paper.dashboard_port, default 8501)."""
+    from pt.api.app import run
+    run()
+
+
 replay_app = typer.Typer(no_args_is_help=True, help="Replay the full daily loop over past days")
 app.add_typer(replay_app, name="replay")
 

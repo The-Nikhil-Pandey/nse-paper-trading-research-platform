@@ -1,0 +1,367 @@
+"""Read-only queries behind the dashboard. Every function takes run_mode ('live' default, or 'replay')."""
+from __future__ import annotations
+
+import io
+import json
+import math
+from datetime import date, datetime
+
+import numpy as np
+import pandas as pd
+from sqlalchemy import func, select
+
+from pt.calendar.trading import IST, UTC, get_calendar
+from pt.config import get_settings
+from pt.db.engine import session_scope
+from pt.db.models import (
+    CandidateOutcome,
+    DailyCandidate,
+    DayDecision,
+    JobRun,
+    Mistake,
+    ModelVersion,
+    PaperTrade,
+    Suggestion,
+)
+from pt.evaluation.metrics import calibration_table, trading_metrics, wilson_ci
+
+FILLED = ("target_hit", "stop_hit", "time_exit")
+
+
+def ttl_cache(seconds: int):
+    """Tiny per-process TTL cache for read-only dashboard queries (data changes at most every few minutes)."""
+    import functools
+    import threading
+    import time as _t
+
+    def deco(fn):
+        store: dict = {}
+        lock = threading.Lock()
+
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            key = (args, tuple(sorted(kwargs.items())))
+            now = _t.monotonic()
+            with lock:
+                hit = store.get(key)
+                if hit and now - hit[0] < seconds:
+                    return hit[1]
+            val = fn(*args, **kwargs)
+            with lock:
+                store[key] = (now, val)
+                if len(store) > 256:
+                    store.pop(next(iter(store)))
+            return val
+        wrapper.cache_clear = store.clear
+        return wrapper
+    return deco
+
+
+def clean(o):
+    """Make any structure JSON-safe (NaN/inf -> None, numpy -> python, dates -> iso)."""
+    if isinstance(o, dict):
+        return {str(k): clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating, float)):
+        f = float(o)
+        return None if math.isnan(f) or math.isinf(f) else f
+    if isinstance(o, (datetime, date, pd.Timestamp)):
+        return o.isoformat()
+    if isinstance(o, pd.Interval):
+        return f"{o.left:.1f}-{o.right:.1f}"
+    return o
+
+
+def _ist(dt: datetime | None) -> str | None:
+    return dt.replace(tzinfo=UTC).astimezone(IST).isoformat() if dt else None
+
+
+# ------------------------------------------------------------------ trades
+@ttl_cache(30)
+def trades_df(run_mode: str = "live") -> pd.DataFrame:
+    with session_scope() as s:
+        rows = s.execute(select(PaperTrade, Suggestion).join(Suggestion, PaperTrade.suggestion_id == Suggestion.id)
+                         .where(PaperTrade.run_mode == run_mode).order_by(PaperTrade.trade_date)).all()
+    return pd.DataFrame([{
+        "id": pt.id, "trade_date": pt.trade_date, "symbol": sg.symbol, "side": sg.side, "setup": sg.setup,
+        "pivot_method": sg.pivot_method, "entry": sg.entry, "target": sg.target, "stop": sg.stop, "rr": sg.rr,
+        "qty": sg.qty, "probability": sg.probability, "confidence": sg.confidence, "net_expected": sg.net_expected,
+        "status": pt.status, "final": pt.final, "entry_price": pt.entry_price, "exit_price": pt.exit_price,
+        "entry_time": _ist(pt.entry_ts), "exit_time": _ist(pt.exit_ts), "gross": pt.gross, "costs": pt.costs,
+        "net": pt.net, "ambiguous": pt.ambiguous, "resolution": pt.resolution, "reason": sg.reason,
+        "valid_from": _ist(sg.valid_from), "valid_until": _ist(sg.valid_until), "model_version": sg.model_version,
+        "win": int(pt.status == "target_hit")} for pt, sg in rows])
+
+
+def trades(run_mode: str, start: date | None = None, end: date | None = None, symbol: str | None = None,
+           side: str | None = None, outcome: str | None = None) -> list[dict]:
+    df = trades_df(run_mode)
+    if df.empty:
+        return []
+    if start:
+        df = df[df["trade_date"] >= start]
+    if end:
+        df = df[df["trade_date"] <= end]
+    if symbol:
+        df = df[df["symbol"] == symbol]
+    if side:
+        df = df[df["side"] == side]
+    if outcome:
+        df = df[df["status"] == outcome]
+    return clean(df.sort_values(["trade_date", "id"], ascending=False).to_dict("records"))
+
+
+def trades_csv(run_mode: str, **filters) -> str:
+    buf = io.StringIO()
+    pd.DataFrame(trades(run_mode, **filters)).to_csv(buf, index=False)
+    return buf.getvalue()
+
+
+# ------------------------------------------------------------------ performance
+def performance(run_mode: str = "live") -> dict:
+    df = trades_df(run_mode)
+    filled = df[df["status"].isin(FILLED)] if len(df) else df
+    if filled.empty:
+        return {"metrics": {"trades": 0}, "equity": [], "daily": [], "weekly": [], "by_symbol": [], "by_setup": []}
+    daily = filled.groupby("trade_date").agg(net=("net", "sum"), costs=("costs", "sum"), trades=("net", "size"),
+                                             wins=("win", "sum")).reset_index()
+    daily["equity"] = daily["net"].cumsum()
+    daily["drawdown"] = daily["equity"] - daily["equity"].cummax()
+    wk = filled.assign(week=pd.to_datetime(filled["trade_date"]).dt.to_period("W-FRI").dt.start_time.dt.date)
+    weekly = wk.groupby("week").agg(net=("net", "sum"), trades=("net", "size"), wins=("win", "sum")).reset_index()
+    by = lambda c: (filled.groupby(c).agg(trades=("net", "size"), win_rate=("win", "mean"), net=("net", "sum"))  # noqa: E731
+                    .reset_index().to_dict("records"))
+    filled = filled.assign(breakeven_p=np.nan)
+    return clean({"metrics": trading_metrics(filled.drop(columns=["breakeven_p"])), "equity": daily.to_dict("records"),
+                  "daily": daily[["trade_date", "net", "trades"]].to_dict("records"),
+                  "weekly": weekly.to_dict("records"), "by_symbol": by("symbol"),
+                  "by_setup": by(filled["setup"].str.split("|").str[0].rename("setup"))})
+
+
+# ------------------------------------------------------------------ calibration / accuracy
+def _p_at_entry(c, o):
+    from pt.jobs.replay import p_at_entry
+    return p_at_entry(c, o)
+
+
+@ttl_cache(120)
+def candidates_outcomes(run_mode: str) -> pd.DataFrame:
+    with session_scope() as s:
+        rows = s.execute(select(DailyCandidate, CandidateOutcome).join(
+            CandidateOutcome, CandidateOutcome.candidate_id == DailyCandidate.id).where(
+            DailyCandidate.run_mode == run_mode, CandidateOutcome.triggered.is_(True))).all()
+    return pd.DataFrame([{"trade_date": c.trade_date, "symbol": c.symbol, "p": _p_at_entry(c, o), "win": int(o.win),
+                          "net": o.net} for c, o in rows])
+
+
+@ttl_cache(120)
+def calibration(run_mode: str = "live") -> dict:
+    cands = candidates_outcomes(run_mode)
+    tr = trades_df(run_mode)
+    filled = tr[tr["status"].isin(FILLED)] if len(tr) else tr
+    out = {"candidates": [], "suggestions": [], "over_time": [], "n_candidates": int(len(cands)),
+           "n_trades": int(len(filled))}
+    if len(cands):
+        cands = cands.dropna(subset=["p"])
+        out["candidates"] = calibration_table(cands["win"].values, cands["p"].values).to_dict("records")
+        out["ece"] = float(np.average(np.abs(np.array([r["predicted"] - r["actual"] for r in out["candidates"]])),
+                                      weights=[r["n"] for r in out["candidates"]]))
+        w = cands.assign(week=pd.to_datetime(cands["trade_date"]).dt.to_period("W-FRI").dt.start_time.dt.date)
+        rows = []
+        for wk, g in w.groupby("week"):
+            lo, hi = wilson_ci(int(g["win"].sum()), len(g))
+            rows.append({"week": wk, "n": len(g), "avg_predicted": g["p"].mean(), "actual": g["win"].mean(),
+                         "ci_low": lo, "ci_high": hi,
+                         "brier": float(((g["p"] - g["win"]) ** 2).mean())})
+        out["over_time"] = rows
+    if len(filled):
+        out["suggestions"] = calibration_table(filled["win"].values, filled["probability"].values, bins=5).to_dict(
+            "records")
+    return clean(out)
+
+
+# ------------------------------------------------------------------ mistakes
+@ttl_cache(120)
+def mistakes(run_mode: str = "live") -> dict:
+    from pt.evaluation.mistakes import candidate_patterns
+    pat = candidate_patterns(run_mode, min_n=20)
+    with session_scope() as s:
+        ms = s.execute(select(Mistake).where(Mistake.run_mode == run_mode).order_by(Mistake.net)).scalars().all()
+    rows = [{"trade_date": m.trade_date, "symbol": m.symbol, "setup": m.setup, "predicted_p": m.predicted_p,
+             "outcome": m.outcome, "net": m.net, "tags": m.tags, "explanation": m.explanation,
+             "context": m.context} for m in ms]
+    tag_counts = pd.Series([t for r in rows for t in r["tags"]]).value_counts().to_dict() if rows else {}
+    return clean({"patterns": pat.to_dict("records") if len(pat) else [], "biggest_losers": rows[:15],
+                  "all": rows, "tag_counts": tag_counts})
+
+
+# ------------------------------------------------------------------ models / health / overview
+@ttl_cache(30)
+def models() -> list[dict]:
+    with session_scope() as s:
+        rows = s.execute(select(ModelVersion.version, ModelVersion.created_at, ModelVersion.variant,
+                                ModelVersion.algo, ModelVersion.train_from, ModelVersion.train_to,
+                                ModelVersion.n_train, ModelVersion.metrics, ModelVersion.status,
+                                ModelVersion.status_reason, ModelVersion.promoted_at)
+                         .order_by(ModelVersion.id.desc()).limit(200)).all()
+    return clean([dict(r._mapping) for r in rows])
+
+
+@ttl_cache(30)
+def health() -> dict:
+    from pt.jobs.maintenance import health_report
+    r = health_report()
+    with session_scope() as s:
+        jobs = s.execute(select(JobRun).where(JobRun.run_mode == "live").order_by(JobRun.id.desc()).limit(40)
+                         ).scalars().all()
+    r["recent_jobs"] = [{"job": j.job_name, "date": j.run_date, "status": j.status, "attempts": j.attempts,
+                         "started": _ist(j.started_at), "finished": _ist(j.finished_at),
+                         "error": (j.error or "").split("\n")[0][:300]} for j in jobs]
+    return clean(r)
+
+
+def suggestions_for(run_mode: str, day: date) -> list[dict]:
+    df = trades_df(run_mode)
+    return clean(df[df["trade_date"] == day].to_dict("records")) if len(df) else []
+
+
+def latest_day(run_mode: str) -> date | None:
+    with session_scope() as s:
+        return s.execute(select(func.max(DayDecision.trade_date)).where(DayDecision.run_mode == run_mode)).scalar()
+
+
+def overview(run_mode: str = "live") -> dict:
+    cal, cfg = get_calendar(), get_settings()
+    now = datetime.now(IST)
+    day = now.date() if run_mode == "live" else (latest_day(run_mode) or now.date())
+    with session_scope() as s:
+        dd = s.execute(select(DayDecision).where(DayDecision.run_mode == run_mode, DayDecision.trade_date == day)
+                       ).scalar_one_or_none()
+        mv = s.execute(select(ModelVersion.version, ModelVersion.train_to, ModelVersion.metrics)
+                       .where(ModelVersion.status == "promoted").order_by(ModelVersion.id.desc())).first()
+        n_days = s.execute(select(func.count()).select_from(DayDecision).where(DayDecision.run_mode == run_mode)
+                           ).scalar()
+    perf = performance(run_mode)
+    m = perf["metrics"]
+    return clean({
+        "now": now, "day": day, "market_status": cal.market_status(now) if run_mode == "live" else "replay",
+        "next_session": cal.next_trading_day(now.date()) if not cal.is_trading_day(now.date()) else now.date(),
+        "model": {"version": mv.version, "train_to": mv.train_to,
+                  "val_auc": (mv.metrics or {}).get("validation", {}).get("auc")} if mv else None,
+        "decision": {"status": dd.status, "reason": dd.reason, "n_candidates": dd.n_candidates,
+                     "best_p": dd.best_p} if dd else None,
+        "suggestions": suggestions_for(run_mode, day),
+        "cum_net": m.get("total_net", 0), "trades": m.get("trades", 0), "win_rate": m.get("win_rate"),
+        "win_rate_ci95": m.get("win_rate_ci95"), "profit_factor": m.get("profit_factor"),
+        "avg_net": m.get("avg_net"), "days_tracked": n_days, "equity": perf["equity"][-60:],
+        "thresholds": {"min_probability": cfg.strategy["min_probability"],
+                       "min_net_expected_profit": cfg.strategy["min_net_expected_profit"]},
+    })
+
+
+# ------------------------------------------------------------------ charts
+@ttl_cache(300)
+def _daily_cached(symbol: str) -> pd.DataFrame:
+    from pt.data.daily import build_daily
+    from pt.data.ingest import load_bars
+    return build_daily(load_bars(symbol, "1d"), {}, get_calendar())
+
+
+@ttl_cache(60)
+def chart(symbol: str, day: date | None, run_mode: str = "live", days: int = 120) -> dict:
+    from pt.data.ingest import load_bars_day
+    from pt.features.pivots import LEVELS, pivot_table
+    daily = _daily_cached(symbol)
+    day = day or daily.index.max()
+    m5, m60 = load_bars_day(symbol, "5m", day), load_bars_day(symbol, "60m", day)
+    hist = daily[daily.index <= day].tail(days)
+    candles = [{"time": d.isoformat(), "open": r.open, "high": r.high, "low": r.low, "close": r.close}
+               for d, r in hist.iterrows()]
+    pivots = {}
+    full = daily[daily.index <= day]
+    if day not in full.index:   # day has no bar yet (e.g. live before close): pivots from the last session
+        full = pd.concat([full, pd.DataFrame({"open": [np.nan], "high": [np.nan], "low": [np.nan],
+                                              "close": [np.nan], "adj_close": [np.nan], "volume": [np.nan],
+                                              "source": ["open_only"]}, index=[day])])
+    for method in get_settings().strategy["pivot_methods"]:
+        pt_ = pivot_table(full, method)
+        if day in pt_.index:
+            pivots[method] = {lv: float(pt_.at[day, lv]) for lv in LEVELS}
+    intraday = []
+    bars = m5[m5["ts"].dt.tz_convert(IST).dt.date == day]
+    if bars.empty:
+        bars = m60[m60["ts"].dt.tz_convert(IST).dt.date == day]
+    for r in bars.itertuples():
+        t = int(r.ts.tz_convert(IST).tz_localize(None).timestamp())   # IST wall-clock as epoch for the chart axis
+        intraday.append({"time": t, "open": r.open, "high": r.high, "low": r.low, "close": r.close})
+    tr = trades_df(run_mode)
+    sugg = tr[(tr["trade_date"] == day) & (tr["symbol"] == symbol)] if len(tr) else tr
+    return clean({"symbol": symbol, "day": day, "candles": candles, "intraday": intraday, "pivots": pivots,
+                  "trades": sugg.to_dict("records") if len(sugg) else []})
+
+
+# ------------------------------------------------------------------ readiness
+def readiness(run_mode: str = "live") -> dict:
+    cfg = get_settings()
+    rc = cfg.model.get("readiness", {})
+    tr = trades_df(run_mode)
+    filled = tr[tr["status"].isin(FILLED)] if len(tr) else tr
+    n = int(len(filled))
+    items = []
+
+    def add(key, label, ok, value, requirement, explain, insufficient=False):
+        items.append({"key": key, "label": label, "status": "insufficient" if insufficient else
+                      ("pass" if ok else "fail"), "value": value, "requirement": requirement, "explain": explain})
+
+    span = (filled["trade_date"].max() - filled["trade_date"].min()).days + 1 if n else 0
+    add("duration", "Paper-trading history", span >= rc.get("min_calendar_days", 14) and n > 0, f"{span} days",
+        f">= {rc.get('min_calendar_days', 14)} calendar days (2+ weeks)",
+        "Enough time has passed to see different market days.", insufficient=n == 0)
+    min_n = rc.get("min_trades", 100)
+    add("sample", "Resolved paper trades", n >= min_n, n, f">= {min_n}",
+        "Below ~100 trades, win rates are mostly luck (confidence intervals are too wide).", insufficient=n < min_n)
+    m = trading_metrics(filled) if n else {}
+    if n:
+        be = float((-filled["net"].where(filled["net"] < 0).mean()) /
+                   (filled["net"].where(filled["net"] > 0).mean() - filled["net"].where(filled["net"] < 0).mean())) \
+            if (filled["net"] > 0).any() and (filled["net"] < 0).any() else 0.5
+        lo = m["win_rate_ci95"][0]
+        add("winrate", "Win rate beats break-even (95% sure)", lo > be, f"{m['win_rate']:.0%} (low {lo:.0%})",
+            f"lower bound > break-even {be:.0%}", "Using realized average win and loss after costs.",
+            insufficient=n < min_n)
+        add("target", "Accuracy at your target", m["win_rate"] >= cfg.strategy["min_probability"] and n >= min_n,
+            f"{m['win_rate']:.0%}", f">= {cfg.strategy['min_probability']:.0%} on >= {min_n} trades",
+            "Your stated goal: suggested trades should win at least as often as the probability threshold.",
+            insufficient=n < min_n)
+        add("expectancy", "Positive net expectancy (95% sure)", m["avg_net_ci95"][0] > 0,
+            f"Rs {m['avg_net']:.0f}/trade (low Rs {m['avg_net_ci95'][0]:.0f})", "lower bound > Rs 0",
+            "Average profit per trade after ALL costs, with bootstrap confidence interval.", insufficient=n < min_n)
+        dd_lim = rc.get("max_drawdown_rs", 10000)
+        add("drawdown", "Drawdown within limit", -m["max_drawdown"] <= dd_lim, f"Rs {-m['max_drawdown']:.0f}",
+            f"<= Rs {dd_lim:,}", "Largest peak-to-trough fall of the paper equity curve.")
+    else:
+        for k, lbl in (("winrate", "Win rate beats break-even (95% sure)"), ("target", "Accuracy at your target"),
+                       ("expectancy", "Positive net expectancy (95% sure)"), ("drawdown", "Drawdown within limit")):
+            add(k, lbl, False, "-", "-", "No resolved paper trades yet.", insufficient=True)
+    cal = calibration(run_mode)
+    ece = cal.get("ece")
+    add("calibration", "Probabilities are calibrated", ece is not None and ece <= rc.get("max_ece", 0.05),
+        f"{ece:.3f}" if ece is not None else "-", f"error <= {rc.get('max_ece', 0.05)}",
+        "When the model says X%, about X% should win (measured on all triggered candidates).",
+        insufficient=cal["n_candidates"] < 300)
+    h = health() if run_mode == "live" else {"problems": []}
+    add("ops", "System healthy", not h["problems"], f"{len(h['problems'])} problem(s)", "no open problems",
+        "; ".join(h["problems"])[:300] or "Jobs on schedule, data fresh.")
+    ready = all(i["status"] == "pass" for i in items)
+    sig = m.get("p_value_mean_net_gt_0") if n else None
+    return clean({"ready": ready, "items": items, "n_trades": n, "p_value": sig,
+                  "reliable": bool(n >= min_n and sig is not None and sig < 0.05),
+                  "message": "All checks green - you may consider real money with small size." if ready else
+                  "Not ready for real money. Keep paper trading; every red/grey item must turn green."})
+
+
+def dumps(o) -> str:
+    return json.dumps(clean(o))

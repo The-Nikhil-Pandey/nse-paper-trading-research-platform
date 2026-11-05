@@ -1,0 +1,24 @@
+[Unit]
+Description=Paper trading dashboard (FastAPI, 127.0.0.1:8501)
+After=network-online.target mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ptapp
+Group=ptapp
+WorkingDirectory=/opt/paper-trading/app
+ExecStart=/opt/paper-trading/app/.venv/bin/pt dashboard
+Restart=always
+RestartSec=5
+MemoryHigh=350M
+MemoryMax=500M
+CPUQuota=50%
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/paper-trading /var/log/paper-trading
+
+[Install]
+WantedBy=multi-user.target

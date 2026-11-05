@@ -30,6 +30,10 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
   daily retrain + gate (src/pt/model/lifecycle.py), Telegram alerts, deploy/ (push.ps1, setup_almalinux.sh,
   systemd). VPS: 2 CPU, ~1.6 GB free RAM -> units capped; peak job memory ~950 MB. Live DB_HOST = VPS public IP
   (pt_app@'%'). Open price = official daily open (pre-open auction), not first 5m bar. NOT deployed yet.
+- Phase 5: dashboard = FastAPI (src/pt/api, `pt dashboard`, port 8501) + React/Vite/Tailwind4 in dashboard/
+  (dist committed, rebuild with `npm run build`). npm deps pinned to versions >= 7 days old
+  (scripts/pick_versions.ps1). Deploy: pt-api.service + nginx deploy/nginx/trade.nikhil-pandey.in.conf + certbot.
+  VPS: 2 GB swap added (approved); user chose NOT to stop any other app (master-admin uses ~2 GB in dev mode).
 - Phases: 1 data (done) -> 2 features/costs/model/report (done) -> 3 suggestions/paper broker/resolution/mistakes (done) ->
   4 daily loop + versioning + deploy files -> 5 dashboard -> 6 Angel One + F&O (paper).
 

@@ -1,0 +1,74 @@
+import { BarChart3 } from "lucide-react";
+import { Area, Bar, BarChart, Cell, ComposedChart, CartesianGrid, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { axisProps, ChartTip, useChartColors } from "../components/charts";
+import { Card, Empty, ErrorBox, Loading, PageHeader, Stat } from "../components/ui";
+import { useApi } from "../lib/api";
+import { inr, num, pct, pnlClass } from "../lib/format";
+
+export default function Performance() {
+  const { data: d, isLoading, error } = useApi<any>("/api/performance");
+  const c = useChartColors();
+  if (isLoading) return <Loading h="h-96" />;
+  if (error) return <ErrorBox error={error} />;
+  const m = d.metrics;
+  if (!m.trades) return (<><PageHeader title="Performance" /><Card><Empty icon={<BarChart3 className="h-5 w-5" />} title="No filled paper trades yet">Performance appears after the first suggestion is entered and resolved.</Empty></Card></>);
+  const inrTip = <ChartTip render={(p, l) => <><div className="font-medium">{l}</div>{p.map((x: any) => <div key={x.dataKey} className="num">{x.name}: {inr(x.value, true)}</div>)}</>} />;
+  return (
+    <>
+      <PageHeader title="Performance" subtitle="All numbers are after brokerage, taxes, exchange fees and slippage." />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-6">
+        <Stat label="Net P&L" value={<span className={pnlClass(m.total_net)}>{inr(m.total_net, true)}</span>} sub={`${m.trades} trades`} />
+        <Stat label="Win rate" value={pct(m.win_rate)} sub={`CI ${pct(m.win_rate_ci95?.[0])}–${pct(m.win_rate_ci95?.[1])}`} hint="95% Wilson confidence interval." />
+        <Stat label="Profit factor" value={num(m.profit_factor)} hint="Gross wins ÷ gross losses." />
+        <Stat label="Avg win / loss" value={<span className="text-base">{inr(m.avg_win)} / {inr(m.avg_loss)}</span>} hint="A high win rate with small wins and big losses can still lose money." />
+        <Stat label="Max drawdown" value={<span className="text-rose-500">{inr(m.max_drawdown)}</span>} hint="Largest fall from a previous equity peak." />
+        <Stat label="Costs paid" value={inr(m.total_costs)} sub={`p-value ${num(m.p_value_mean_net_gt_0, 3)}`} hint="p-value: chance of seeing this average profit if the true edge were zero. Below 0.05 with 100+ trades starts to mean something." />
+      </div>
+      <div className="mt-6 grid gap-6 xl:grid-cols-2">
+        <Card title="Equity & drawdown">
+          <div className="h-72"><ResponsiveContainer>
+            <ComposedChart data={d.equity}>
+              <defs><linearGradient id="dd" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor={c.loss} stopOpacity={0} /><stop offset="100%" stopColor={c.loss} stopOpacity={0.35} /></linearGradient></defs>
+              <CartesianGrid stroke={c.grid} vertical={false} />
+              <XAxis dataKey="trade_date" {...axisProps(c)} tickFormatter={(v) => v.slice(5)} />
+              <YAxis {...axisProps(c)} width={60} />
+              <Tooltip content={inrTip} />
+              <Area dataKey="drawdown" name="Drawdown" stroke={c.loss} fill="url(#dd)" />
+              <Line dataKey="equity" name="Equity" stroke={c.violet} strokeWidth={2.2} dot={false} />
+            </ComposedChart>
+          </ResponsiveContainer></div>
+        </Card>
+        <Card title="Daily P&L">
+          <div className="h-72"><ResponsiveContainer>
+            <BarChart data={d.daily}>
+              <CartesianGrid stroke={c.grid} vertical={false} />
+              <XAxis dataKey="trade_date" {...axisProps(c)} tickFormatter={(v) => v.slice(5)} />
+              <YAxis {...axisProps(c)} width={60} />
+              <Tooltip content={inrTip} cursor={{ fill: c.grid }} />
+              <Bar dataKey="net" name="Net" radius={[6, 6, 0, 0]}>{d.daily.map((r: any, i: number) => <Cell key={i} fill={r.net >= 0 ? c.profit : c.loss} />)}</Bar>
+            </BarChart>
+          </ResponsiveContainer></div>
+        </Card>
+        <Card title="Weekly P&L">
+          <div className="h-64"><ResponsiveContainer>
+            <BarChart data={d.weekly}>
+              <CartesianGrid stroke={c.grid} vertical={false} />
+              <XAxis dataKey="week" {...axisProps(c)} tickFormatter={(v) => v.slice(5)} />
+              <YAxis {...axisProps(c)} width={60} />
+              <Tooltip content={inrTip} cursor={{ fill: c.grid }} />
+              <Bar dataKey="net" name="Net" radius={[6, 6, 0, 0]}>{d.weekly.map((r: any, i: number) => <Cell key={i} fill={r.net >= 0 ? c.profit : c.loss} />)}</Bar>
+            </BarChart>
+          </ResponsiveContainer></div>
+        </Card>
+        <Card title="By stock and setup">
+          <table className="table-x">
+            <thead><tr><th>Group</th><th>Trades</th><th>Win rate</th><th>Net</th></tr></thead>
+            <tbody>{[...d.by_symbol.map((r: any) => ({ g: r.symbol, ...r })), ...d.by_setup.map((r: any) => ({ g: r.setup, ...r }))].map((r: any) => (
+              <tr key={r.g}><td className="font-medium">{r.g}</td><td className="num">{r.trades}</td><td className="num">{pct(r.win_rate)}</td><td className={`num ${pnlClass(r.net)}`}>{inr(r.net, true)}</td></tr>
+            ))}</tbody>
+          </table>
+        </Card>
+      </div>
+    </>
+  );
+}

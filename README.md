@@ -4,7 +4,7 @@ Pivot-level trade setups + calibrated ML probability, with a daily learn-from-ou
 **PAPER TRADING ONLY.** `LIVE_TRADING_ENABLED` must be `false`; the app refuses to start otherwise and
 no order-execution code exists in this codebase (a unit test enforces this).
 
-Status: **Phase 4 complete** (daily automation, retraining gate, alerts, backups, deploy files ready - not yet
+Status: **Phase 5 complete** (dashboard). **Phase 4 complete** (daily automation, retraining gate, alerts, backups, deploy files ready - not yet
 deployed). Phase 3 complete (suggestions, paper broker, outcome resolution, mistake analysis, replay mode).
 Honest results: `reports/phase2_report.md`, `reports/phase3_report.md`.
 
@@ -139,7 +139,24 @@ it is stored as `flagged` and you get an alert. Old non-promoted model binaries 
 `https://api.telegram.org/bot<TOKEN>/getUpdates`, put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`,
 then run `pt job alert-test`.
 
-## 8. Deployment (AlmaLinux) - run ONLY when approved
+## 8. Dashboard (Phase 5)
+
+FastAPI backend (`src/pt/api/`) + React 19 / Vite / Tailwind 4 / Lightweight Charts / Recharts (`dashboard/`).
+Pages: Overview, Today's suggestions, Charts (pivots + entry/target/stop), Trade log (filters + CSV), Performance,
+Accuracy & calibration, Mistake analysis, Learning history, System health, Go-live readiness. Dark/light theme,
+responsive, tooltips on every metric, Live/Replay switch.
+
+```powershell
+.\.venv\Scripts\pt dashboard                  # http://127.0.0.1:8501 (serves dashboard/dist)
+cd dashboard; npm install; npm run dev        # frontend dev server on :5173 (proxies /api)
+npm run build                                 # rebuild dist (committed; the VPS serves it, no Node needed)
+```
+Login: `DASHBOARD_USER` / `DASHBOARD_PASS` from `.env`. Signed httpOnly session cookie, 5 failed logins ->
+15 min lockout, nginx rate limit on login, read-only API (the only POST routes are login/logout).
+On the VPS: `pt-api.service` (127.0.0.1:8501, max 500 MB) behind nginx at `https://trade.nikhil-pandey.in`
+(free Let's Encrypt). Needs a DNS **A record**: `trade` -> VPS IP.
+
+## 9. Deployment (AlmaLinux) - run ONLY when approved
 
 VPS resources (checked 2026-11-06): 2 CPUs, ~1.6 GB free RAM (other apps use 6 GB), Python 3.12, systemd 257.
 Measured peak memory of the heaviest step (dataset + 2 trainings) is ~950 MB; units are capped at

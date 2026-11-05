@@ -131,7 +131,7 @@ def pattern_table(trades: pd.DataFrame, group_cols: list[str], min_n: int = 10) 
     overall = trades["win"].mean() if len(trades) else float("nan")
     out = []
     for col in group_cols:
-        for val, g in trades.groupby(col, dropna=False):
+        for val, g in trades.groupby(col, dropna=False, observed=True):
             if len(g) < min_n:
                 continue
             lo, hi = wilson_ci(int(g["win"].sum()), len(g))

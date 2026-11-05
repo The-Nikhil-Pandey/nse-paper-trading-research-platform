@@ -196,6 +196,22 @@ def load_bars(symbol: str, interval: str, provider: str | None = None) -> pd.Dat
     return df.sort_values("ts").reset_index(drop=True)
 
 
+def load_bars_day(symbol: str, interval: str, day, provider: str | None = None) -> pd.DataFrame:
+    """Current-version bars of one session, read from the raw table with an indexed filter (fast)."""
+    provider = provider or get_provider().name
+    with session_scope() as s:
+        rows = s.execute(text(
+            "SELECT ts, open, high, low, close, adj_close, volume, version FROM price_bars_raw "
+            "WHERE symbol=:s AND `interval`=:i AND provider=:p AND trade_date=:d"),
+            {"s": symbol, "i": interval, "p": provider, "d": day}).all()
+    df = pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "adj_close", "volume", "version"])
+    if df.empty:
+        return df
+    df = df.sort_values("version").drop_duplicates("ts", keep="last")
+    df["ts"] = pd.to_datetime(df["ts"]).dt.tz_localize("UTC")
+    return df.sort_values("ts").reset_index(drop=True)
+
+
 def revalidate_stored(symbols: list[str] | None = None, intervals: list[str] | None = None) -> list[str]:
     cfg, cal = get_settings(), get_calendar()
     out = []

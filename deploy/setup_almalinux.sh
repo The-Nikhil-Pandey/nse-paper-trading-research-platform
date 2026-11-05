@@ -50,8 +50,27 @@ Unit=pt-job@$name.service
 WantedBy=timers.target
 EOF
 done < "$APP/deploy/systemd/timers.txt"
+install -m 644 "$APP/deploy/systemd/pt-api.service" /etc/systemd/system/
 systemctl daemon-reload
 for t in premarket open intraday postmarket backup health; do systemctl enable --now "pt-$t.timer"; done
+systemctl enable --now pt-api.service
+systemctl restart pt-api.service
+
+# Dashboard: nginx reverse proxy + free Let's Encrypt certificate (only if DOMAIN resolves to this server)
+DOMAIN=${DOMAIN:-trade.nikhil-pandey.in}
+if [ -d /etc/nginx/conf.d ]; then
+  install -m 644 "$APP/deploy/nginx/$DOMAIN.conf" "/etc/nginx/conf.d/$DOMAIN.conf"
+  nginx -t && systemctl reload nginx
+  MYIP=$(curl -s4 https://api.ipify.org || true)
+  DNSIP=$(getent ahostsv4 "$DOMAIN" | awk '{print $1; exit}')
+  if [ -n "$MYIP" ] && [ "$MYIP" = "$DNSIP" ]; then
+    command -v certbot >/dev/null || dnf -y -q install certbot python3-certbot-nginx
+    certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || \
+      echo "certbot failed - dashboard is on http only until fixed"
+  else
+    echo "DNS for $DOMAIN does not point to this server yet ($DNSIP vs $MYIP): add an A record, then re-run."
+  fi
+fi
 
 # Logs: the app rotates its own JSON log (10 MB x 10 files) in /var/log/paper-trading; stdout goes to journald.
 

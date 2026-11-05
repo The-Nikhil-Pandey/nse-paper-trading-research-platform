@@ -1,0 +1,74 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --color-profit: #10b981;
+  --color-loss: #f43f5e;
+  --animate-pulse-soft: pulse-soft 2s ease-in-out infinite;
+  @keyframes pulse-soft {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: .45; transform: scale(.85); }
+  }
+}
+
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+
+body {
+  @apply min-h-screen bg-slate-50 font-sans text-slate-800 antialiased dark:bg-[#06080d] dark:text-slate-200;
+  font-feature-settings: "cv11", "ss01";
+}
+
+/* aurora background */
+body::before {
+  content: "";
+  position: fixed;
+  inset: -20%;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(40% 35% at 15% 10%, rgba(139, 92, 246, 0.10), transparent 70%),
+    radial-gradient(35% 30% at 85% 0%, rgba(34, 211, 238, 0.08), transparent 70%),
+    radial-gradient(45% 40% at 60% 100%, rgba(16, 185, 129, 0.06), transparent 70%);
+}
+.dark body::before, html.dark body::before {
+  background:
+    radial-gradient(40% 35% at 15% 10%, rgba(139, 92, 246, 0.18), transparent 70%),
+    radial-gradient(35% 30% at 85% 0%, rgba(34, 211, 238, 0.12), transparent 70%),
+    radial-gradient(45% 40% at 60% 100%, rgba(16, 185, 129, 0.08), transparent 70%);
+}
+
+@layer components {
+  .glass {
+    @apply rounded-2xl border border-slate-200/80 bg-white/75 shadow-[0_1px_2px_rgba(15,23,42,0.04),0_8px_24px_-12px_rgba(15,23,42,0.12)] backdrop-blur-xl
+      dark:border-white/[0.07] dark:bg-white/[0.035] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_24px_48px_-24px_rgba(0,0,0,0.7)];
+  }
+  .num { @apply font-mono tabular-nums tracking-tight; }
+  .label { @apply text-[11px] font-medium uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400; }
+  .gradient-text { @apply bg-gradient-to-r from-violet-500 via-fuchsia-400 to-cyan-400 bg-clip-text text-transparent; }
+  .btn {
+    @apply inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition
+      bg-slate-900 text-white hover:bg-slate-700 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200 disabled:opacity-50;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-slate-600 transition
+      hover:bg-slate-900/5 dark:text-slate-300 dark:hover:bg-white/[0.06];
+  }
+  .input {
+    @apply w-full rounded-xl border border-slate-200 bg-white/80 px-3 py-2 text-sm outline-none transition
+      focus:border-violet-400 focus:ring-4 focus:ring-violet-500/15 dark:border-white/10 dark:bg-white/[0.04] dark:focus:border-violet-400/60;
+  }
+  .table-x { @apply w-full text-sm; }
+  .table-x th { @apply whitespace-nowrap px-3 py-2.5 text-left text-[11px] font-medium uppercase tracking-[0.08em] text-slate-500 dark:text-slate-400; }
+  .table-x td { @apply whitespace-nowrap border-t border-slate-200/70 px-3 py-2.5 dark:border-white/[0.05]; }
+  .table-x tbody tr { @apply transition hover:bg-slate-900/[0.02] dark:hover:bg-white/[0.025]; }
+}
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.25); border-radius: 999px; border: 3px solid transparent; background-clip: content-box; }
+.recharts-tooltip-wrapper { outline: none; }
