@@ -27,6 +27,8 @@ backups/
 # Frontend
 node_modules/
 # dashboard/dist is committed on purpose: the VPS serves the prebuilt app (no Node build there)
+!dashboard/dist/
+!dashboard/dist/**
 
 # OS / IDE
 .DS_Store
