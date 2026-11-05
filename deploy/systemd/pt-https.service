@@ -1,0 +1,6 @@
+[Unit]
+Description=Enable HTTPS for the dashboard once DNS points here
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/paper-trading/app/deploy/enable_https.sh

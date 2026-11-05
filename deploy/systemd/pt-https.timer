@@ -1,0 +1,10 @@
+[Unit]
+Description=Check hourly whether the dashboard DNS is ready for HTTPS
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+Unit=pt-https.service
+
+[Install]
+WantedBy=timers.target

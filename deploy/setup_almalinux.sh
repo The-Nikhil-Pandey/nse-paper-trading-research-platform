@@ -68,7 +68,11 @@ if [ -d /etc/nginx/conf.d ]; then
     certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos --register-unsafely-without-email --redirect || \
       echo "certbot failed - dashboard is on http only until fixed"
   else
-    echo "DNS for $DOMAIN does not point to this server yet ($DNSIP vs $MYIP): add an A record, then re-run."
+    echo "DNS for $DOMAIN does not point to this server yet ($DNSIP vs $MYIP): add an A record."
+    echo "pt-https.timer will obtain the certificate automatically within 15 minutes of DNS being ready."
+    install -m 644 "$APP/deploy/systemd/pt-https.service" "$APP/deploy/systemd/pt-https.timer" /etc/systemd/system/
+    systemctl daemon-reload
+    systemctl enable --now pt-https.timer
   fi
 fi
 
