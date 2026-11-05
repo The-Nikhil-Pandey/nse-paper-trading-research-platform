@@ -15,6 +15,10 @@ import pandas as pd
 from pt.features.pivots import LEVELS, pivot_table
 
 
+def _pct(s: pd.Series, n: int) -> pd.Series:
+    return s.pct_change(n, fill_method=None)
+
+
 def _rsi(close: pd.Series, n: int = 14) -> pd.Series:
     d = close.diff()
     up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False, min_periods=n).mean()
@@ -37,8 +41,7 @@ def end_of_day_indicators(daily: pd.DataFrame) -> pd.DataFrame:
     vol20 = daily["volume"].rolling(20).mean()
     rng = (daily["high"] - daily["low"]).replace(0, np.nan)
     return pd.DataFrame({
-        "ret_1": ac.pct_change(1), "ret_3": ac.pct_change(3), "ret_5": ac.pct_change(5),
-        "ret_10": ac.pct_change(10),
+        "ret_1": _pct(ac, 1), "ret_3": _pct(ac, 3), "ret_5": _pct(ac, 5), "ret_10": _pct(ac, 10),
         "atr14": atr, "atr_pct": atr / c,
         "vol_10": lr.rolling(10).std(), "vol_20": lr.rolling(20).std(),
         "vol_ratio_10_60": lr.rolling(10).std() / lr.rolling(60).std(),
@@ -48,7 +51,7 @@ def end_of_day_indicators(daily: pd.DataFrame) -> pd.DataFrame:
         "close_loc": (c - daily["low"]) / rng,
         "volume_chg": np.log(daily["volume"].replace(0, np.nan) / vol20),
         "dist_sma20": c / sma20 - 1, "dist_sma50": c / sma50 - 1,
-        "sma20_slope5": sma20.pct_change(5),
+        "sma20_slope5": _pct(sma20, 5),
         "rsi14": _rsi(c),
         "close": c,
     }, index=daily.index)

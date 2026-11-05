@@ -180,7 +180,7 @@ def _summarize(issues: list[Issue]) -> dict:
 
 def run_ingestion(symbols: list[str] | None = None, intervals: list[str] | None = None) -> list[IngestResult]:
     cfg = get_settings()
-    syms = [cfg.symbol(c) for c in symbols] if symbols else cfg.symbols + cfg.context_symbols
+    syms = [cfg.symbol(c) for c in symbols] if symbols else cfg.symbols + cfg.training_symbols + cfg.context_symbols
     ivs = intervals or list(cfg.data.intervals)
     # context series (indices) are daily-only
     return [ingest_one(sym, iv) for sym in syms for iv in ivs if not (sym.is_index and iv != "1d")]

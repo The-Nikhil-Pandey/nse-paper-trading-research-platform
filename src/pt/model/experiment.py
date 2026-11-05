@@ -122,6 +122,63 @@ def _setup_table(x: pd.DataFrame) -> list[dict]:
     return g.reset_index().to_dict("records")
 
 
+@dataclass
+class Step:
+    name: str
+    description: str
+    universe: bool          # train on trade + training_symbols
+    trigger_time: bool      # entry-time feature
+    half_life_days: float | None
+
+
+LADDER = [
+    Step("B0_baseline", "Phase 2 production setup (HDFCBANK + INFY only)", False, False, None),
+    Step("B1_universe", "+ 9 extra liquid bank/IT stocks in training (pooled model)", True, False, None),
+    Step("B2_trigger_time", "+ entry-time feature (minutes from open when entry triggers)", True, True, None),
+    Step("B3_recency", "+ recency weighting (half-life 1 year)", True, True, 365.0),
+]
+
+
+def improvement_study(dataset: pd.DataFrame, min_brier_gain: float = 0.0005, max_auc_loss: float = 0.005) -> dict:
+    """Ladder of candidate improvements, each judged ONLY on development walk-forward predictions for the
+    traded symbols with intraday-resolved labels. A step is kept only if Brier improves by min_brier_gain and AUC
+    does not drop by more than max_auc_loss versus the currently accepted configuration."""
+    cfg = get_settings()
+    strat, mcfg = cfg.strategy, cfg.model
+    d = prepare(dataset, get_cost_calculator(), strat)
+    last = d["trade_date"].max()
+    holdout_start = last - relativedelta(months=mcfg["final_test_months"]) + relativedelta(days=1)
+    dev = d[d["trade_date"] < holdout_start]
+    wf_start = dev[dev["resolution"].isin(INTRADAY)]["trade_date"].min() + relativedelta(months=9)
+    trade_mask = dev["is_trade_symbol"]
+    results, accepted = {}, None
+    for st in LADDER:
+        pool = dev if st.universe else dev[trade_mask]
+        feats = feature_columns(d, True, st.trigger_time)
+        pred, folds = walk_forward(pool, feats, wf_start, holdout_start,
+                                   test_months=mcfg["walk_forward"]["test_months"], train_years=3, calib_method=mcfg["calibration"], half_life_days=st.half_life_days,
+                                   calib_rows=pool["is_trade_symbol"])
+        ev_pred = pred[pred["is_trade_symbol"]]
+        res = evaluate(ev_pred, strat)
+        res.update(description=st.description, folds=folds, n_train_rows=int(len(pool)))
+        c = res["classification"]
+        if accepted is None:
+            res["decision"] = "baseline"
+            accepted = (st, c)
+        else:
+            gain = accepted[1]["brier"] - c["brier"]
+            auc_drop = accepted[1].get("auc", 0) - c.get("auc", 0)
+            keep = gain >= min_brier_gain and auc_drop <= max_auc_loss
+            res["decision"] = (f"ACCEPTED (brier -{gain:.4f}, auc {-auc_drop:+.3f})" if keep else
+                               f"rejected (brier {-gain:+.4f}, auc {-auc_drop:+.3f})")
+            if keep:
+                accepted = (st, c)
+        log.info("%s: brier=%.4f auc=%.3f %s", st.name, c["brier"], c.get("auc", float("nan")), res["decision"])
+        results[st.name] = res
+    return {"steps": results, "accepted": accepted[0].__dict__, "walk_forward_test_from": str(wf_start),
+            "holdout_from": str(holdout_start)}
+
+
 def dump(report: dict, path: str) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, default=str)

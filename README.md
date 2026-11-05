@@ -4,8 +4,10 @@ Pivot-level trade setups + calibrated ML probability, with a daily learn-from-ou
 **PAPER TRADING ONLY.** `LIVE_TRADING_ENABLED` must be `false`; the app refuses to start otherwise and
 no order-execution code exists in this codebase (a unit test enforces this).
 
-Status: **Phase 2 complete** (pivots, features, costs, walk-forward model, holdout report).
-See `reports/phase2_report.md` for honest results.
+Status: **Phase 3 complete** (suggestions, paper broker, outcome resolution, mistake analysis, replay mode).
+Honest results: `reports/phase2_report.md`, `reports/phase3_report.md`.
+
+Replay commands: `pt replay run START END`, `pt replay report`, `pt replay patterns`, `pt replay reset --yes`.
 
 Model commands: `pt model experiment [--holdout]` (walk-forward selection; the holdout flag is meant to be used
 once), `pt model train [--promote]` (train on all data and store a new version in `model_versions`).

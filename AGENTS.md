@@ -22,7 +22,11 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
   profitable after costs; at p>=0.70 & EV>=100 the system abstains almost always. Daily-only labels are
   ~38% ambiguous; Angel One minute history (Phase 6) is the key improvement. Holdout already viewed - forward
   paper trading is the clean test. Promoted model: B_all_open (all labels, rolling 3y, open + context features).
-- Phases: 1 data (done) -> 2 features/costs/model/report (done) -> 3 suggestions/paper broker/resolution/mistakes ->
+- Phase 3 (reports/phase3_report.md): training universe = symbols + 9 training_symbols; entry-time feature
+  (bucketed 60 min) accepted (AUC 0.719->0.754); recency weighting rejected. Suggestions carry a model-derived
+  valid window; p shown = min over window. Promoted: v20261105-215747-production. 6-month replay: 7 suggestions,
+  1 filled. Late entries (after 11:00) fail strongly. Suggestions immutable via DB trigger.
+- Phases: 1 data (done) -> 2 features/costs/model/report (done) -> 3 suggestions/paper broker/resolution/mistakes (done) ->
   4 daily loop + versioning + deploy files -> 5 dashboard -> 6 Angel One + F&O (paper).
 
 ## Environment

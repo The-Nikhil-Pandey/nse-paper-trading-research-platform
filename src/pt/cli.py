@@ -101,35 +101,71 @@ def model_experiment(holdout: bool = typer.Option(False, help="Also evaluate the
 
 
 @model_app.command("train")
-def model_train(variant: str = typer.Option("B_all_open"), promote: bool = typer.Option(False)) -> None:
-    """Train a production model on ALL labeled data and store it as a new version."""
+def model_train(promote: bool = typer.Option(False), reason: str = typer.Option("manual training")) -> None:
+    """Train a model with the production configuration (config model.production) on ALL labeled data and
+    store it as a new version."""
     import json
 
     from pt.config import get_settings
-    from pt.costs.factory import get_cost_calculator
     from pt.model.dataset import build_dataset
-    from pt.model.experiment import VARIANTS
+    from pt.model.production import train_production
     from pt.model.registry import save_version
-    from pt.model.train import feature_columns, fit_calibrated, prepare
     cfg = get_settings()
-    v = next(x for x in VARIANTS if x.name == variant)
-    d = prepare(build_dataset(), get_cost_calculator(), cfg.strategy)
-    d = d[d["resolution"].isin(v.train_resolutions)]
-    if v.train_years:
-        from dateutil.relativedelta import relativedelta
-        d = d[d["trade_date"] >= d["trade_date"].max() - relativedelta(months=int(v.train_years * 12))]
-    m = fit_calibrated(d, feature_columns(d, v.use_open), calib_method=cfg.model["calibration"])
+    m = train_production(build_dataset())
     metrics = {}
     try:
-        with open("reports/phase2_metrics.json", encoding="utf-8") as f:
+        with open("reports/phase3_improvements.json", encoding="utf-8") as f:
             r = json.load(f)
-        metrics = {"holdout_classification": r["holdout"]["classification"],
-                   "holdout_policies": r["holdout"]["policies"], "selected_variant": r["selected_variant"]}
+        acc = r["accepted"]["name"]
+        metrics = {"dev_walk_forward": r["steps"][acc]["classification"], "ladder_step": acc}
     except FileNotFoundError:
         pass
-    ver = save_version(m, v.name, metrics, {"strategy": cfg.strategy, "model": cfg.model}, promote,
-                       "initial production model (trained on all data after one-time holdout check)")
+    ver = save_version(m, "production", metrics, {"strategy": cfg.strategy, "model": cfg.model}, promote, reason)
     typer.echo(f"saved {ver} (promoted={promote}) trained {m.train_range[0]}..{m.train_range[1]} n={m.n_train}")
+
+
+replay_app = typer.Typer(no_args_is_help=True, help="Replay the full daily loop over past days")
+app.add_typer(replay_app, name="replay")
+
+
+@replay_app.command("run")
+def replay_run(start: str, end: str,
+               retrain_every: int = typer.Option(20, help="retrain every N trading days")) -> None:
+    from pt.jobs.replay import replay
+    typer.echo(replay(date.fromisoformat(start), date.fromisoformat(end), retrain_every=retrain_every))
+
+
+@replay_app.command("report")
+def replay_report() -> None:
+    import json
+
+    from pt.jobs.replay import report
+    typer.echo(json.dumps(report(), indent=1, default=str))
+
+
+@replay_app.command("patterns")
+def replay_patterns(run_mode: str = "replay", min_n: int = 30) -> None:
+    """Where the model fails: win rate vs prediction by volatility, gap, trend, weekday, entry time, level."""
+    import pandas as pd
+
+    from pt.evaluation.mistakes import candidate_patterns
+    t = candidate_patterns(run_mode, min_n)
+    if t.empty:
+        typer.echo("no labeled candidates yet")
+        return
+    with pd.option_context("display.width", 200, "display.max_rows", 200):
+        typer.echo(t[["factor", "value", "n", "win_rate", "ci_low", "ci_high", "avg_predicted", "model_bias",
+                      "avg_net", "significant_worse", "significant_better"]].round(3).to_string(index=False))
+
+
+@replay_app.command("reset")
+def replay_reset(yes: bool = typer.Option(False, "--yes", help="confirm deletion of replay results")) -> None:
+    """Delete replay results only (live results are protected in code and by DB triggers)."""
+    if not yes:
+        typer.echo("Refusing without --yes")
+        raise typer.Exit(1)
+    from pt.jobs.replay import reset
+    typer.echo(f"deleted {reset()} replay candidates (and their suggestions/trades)")
 
 
 if __name__ == "__main__":

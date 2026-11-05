@@ -21,6 +21,19 @@ symbols:
     yfinance: INFY.NS
     angelone_token: null
 
+# Extra liquid stocks used ONLY to train the pooled model (more examples of pivot behaviour).
+# Suggestions are generated only for `symbols` above.
+training_symbols:
+  - {code: ICICIBANK, yfinance: ICICIBANK.NS}
+  - {code: KOTAKBANK, yfinance: KOTAKBANK.NS}
+  - {code: AXISBANK,  yfinance: AXISBANK.NS}
+  - {code: SBIN,      yfinance: SBIN.NS}
+  - {code: INDUSINDBK, yfinance: INDUSINDBK.NS}
+  - {code: TCS,       yfinance: TCS.NS}
+  - {code: WIPRO,     yfinance: WIPRO.NS}
+  - {code: HCLTECH,   yfinance: HCLTECH.NS}
+  - {code: TECHM,     yfinance: TECHM.NS}
+
 # Market context series (daily only), used as pre-open features. Indices have no volume.
 context_symbols:
   - code: NIFTY
@@ -56,7 +69,7 @@ strategy:
   primary_pivot_method: classic
   min_probability: 0.70
   min_net_expected_profit: 100.0   # INR, after all costs
-  min_risk_reward: 1.0
+  min_risk_reward: 0.5             # same as min_candidate_rr; the expected-value rule does the real filtering
   capital_per_trade: 100000        # INR notional used to compute quantity
   max_open_trades: 2
   slippage_bps: 3                  # applied to market-type fills (stop entries, stop exits, time exits)
@@ -82,6 +95,14 @@ model:
     train_years: 3
     test_months: 3
   calibration: isotonic            # isotonic | sigmoid
+  # Production configuration accepted by the improvement ladder (reports/phase3_improvements.json).
+  production:
+    universe: true                 # train on symbols + training_symbols, calibrate on traded symbols only
+    trigger_time: true             # entry-time feature; suggestions get a model-derived valid window
+    train_years: 3                 # rolling window
+    half_life_days: null           # recency weighting was rejected
+    use_open: true
+  trigger_bucket_minutes: 60       # entry time is bucketed (training labels mostly come from 60m bars)
   promotion:
     validation_days: 60
     max_brier_degradation: 0.01

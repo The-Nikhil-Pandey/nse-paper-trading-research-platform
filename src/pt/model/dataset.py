@@ -55,50 +55,75 @@ def choose_bars(day, m5: dict, m60: dict, d1_row: pd.Series, cal: TradingCalenda
     return bars_from_df(one, "1d", close), "1d"
 
 
+def candidate_rows(symbol: str, day, method: str, f: pd.Series, specs, strat: dict, cal: TradingCalendar,
+                   feat_cols: list[str]) -> list[dict]:
+    """Unlabeled candidate rows for one (symbol, day, pivot method) from that day's feature row.
+    Shared by the training dataset and the live suggestion generator (identical logic)."""
+    if f["pv_source_date"] != cal.previous_trading_day(day):      # previous session missing -> pivots stale
+        return []
+    atr = f["atr14"]
+    if not np.isfinite(atr) or not np.isfinite(f.get("vol_ratio_10_60", np.nan)) or not np.isfinite(f["open"]):
+        return []                                                  # indicator warm-up / no open yet
+    levels = {lv: f[f"pv_{lv}"] for lv in LEVELS}
+    rows = []
+    for spec in specs:
+        c = make_candidate(spec, symbol, day, levels, atr, f["open"], strat.get("min_candidate_rr", 0.0))
+        if c is None:
+            continue
+        row = {"symbol": symbol, "trade_date": day, "pivot_method": method, "setup": c.setup,
+               "base_setup": c.setup.split("|")[0], "side": c.side, "kind": c.kind, "entry_level": c.entry_level,
+               "target_level": spec.target, "entry": c.entry, "target": c.target, "stop": c.stop, "atr": atr,
+               "open": c.open, "qty": quantity_for(strat["capital_per_trade"], c.entry),
+               "rr": c.rr, "reward_atr": c.reward / atr, "risk_atr": c.risk / atr,
+               "entry_dist_open_atr": c.direction * (c.open - c.entry) / atr,
+               "is_buy": int(c.side == "buy"), "is_limit": int(c.kind == "limit")}
+        row.update({k: f.get(k, np.nan) for k in feat_cols})
+        rows.append(row)
+    return rows
+
+
+def label_row(row: dict, bars, bar_src: str, day, cal: TradingCalendar, calc: CostCalculator, strat: dict,
+              entry_start: str | None = None, entry_cutoff: str | None = None) -> dict:
+    """Resolve one candidate on the day's bars and attach outcome + P&L after costs."""
+    es, ec, sq = day_times(day, entry_start or strat["entry_start"], entry_cutoff or strat["entry_cutoff"],
+                           get_settings().market.square_off)
+    out = simulate(bars, row["side"], row["kind"], row["entry"], row["target"], row["stop"], es, ec, sq)
+    lab = {"triggered": out.triggered, "exit_reason": out.exit_reason, "win": int(out.win),
+           "ambiguous": out.ambiguous, "resolution": bar_src, "note": out.note, "entry_ts": out.entry_ts,
+           "exit_ts": out.exit_ts, "entry_price": out.entry_price, "exit_price": out.exit_price,
+           # minutes from open to the start of the entry bar (known at entry time live); unknown for daily bars
+           "entry_minutes": ((out.entry_ts - cal.session_open(day)).total_seconds() / 60
+                             if out.triggered and bar_src != "1d" else np.nan)}
+    if out.triggered and row["qty"] > 0:
+        p = trade_pnl(calc, strat["segment"], row["side"], row["kind"], out.entry_price, out.exit_price,
+                      out.exit_reason, row["qty"], strat["slippage_bps"])
+        lab.update(gross=p.gross, costs=p.costs.total, net=p.net, cost_breakdown=p.costs.to_dict())
+    return lab
+
+
+def feature_cols_for(ctx_eod: pd.DataFrame | None) -> list[str]:
+    return PRE_OPEN_COLS + OPEN_COLS + (CONTEXT_COLS if ctx_eod is not None and not ctx_eod.empty else [])
+
+
 def build_symbol_dataset(sd: SymbolData, cal: TradingCalendar, calc: CostCalculator, strat: dict,
                          methods: list[str], ctx_eod: pd.DataFrame | None = None) -> pd.DataFrame:
     daily = build_daily(sd.d1, {"5m": sd.m5, "60m": sd.m60}, cal)
     m5, m60 = _group_by_day(sd.m5), _group_by_day(sd.m60)
     specs = parse_specs(strat["setups"])
-    feat_cols = PRE_OPEN_COLS + OPEN_COLS + (CONTEXT_COLS if ctx_eod is not None and not ctx_eod.empty else [])
+    feat_cols = feature_cols_for(ctx_eod)
     rows = []
     for method in methods:
         feats = build_features(daily, method, ctx_eod)
         for day, f in feats.iterrows():
-            src = f["pv_source_date"]
-            if src != cal.previous_trading_day(day):          # previous session missing -> pivots stale
+            cands = candidate_rows(sd.symbol, day, method, f, specs, strat, cal, feat_cols)
+            if not cands:
                 continue
-            atr = f["atr14"]
-            if not np.isfinite(atr) or not np.isfinite(f.get("vol_ratio_10_60", np.nan)):
-                continue                                       # indicator warm-up
-            levels = {lv: f[f"pv_{lv}"] for lv in LEVELS}
-            bars, bar_src = None, None
-            for spec in specs:
-                c = make_candidate(spec, sd.symbol, day, levels, atr, f["open"], strat.get("min_candidate_rr", 0.0))
-                if c is None:
-                    continue
-                if bars is None:
-                    bars, bar_src = choose_bars(day, m5, m60, daily.loc[day], cal)
-                es, ec, sq = day_times(day, strat["entry_start"], strat["entry_cutoff"],
-                                       get_settings().market.square_off)
-                out = simulate(bars, c.side, c.kind, c.entry, c.target, c.stop, es, ec, sq)
-                qty = quantity_for(strat["capital_per_trade"], c.entry)
-                row = {"symbol": sd.symbol, "trade_date": day, "pivot_method": method, "setup": c.setup,
-                       "base_setup": c.setup.split("|")[0],
-                       "side": c.side, "kind": c.kind, "entry_level": c.entry_level, "entry": c.entry,
-                       "target": c.target, "stop": c.stop, "atr": atr, "open": c.open, "qty": qty,
-                       "rr": c.rr, "reward_atr": c.reward / atr, "risk_atr": c.risk / atr,
-                       "entry_dist_open_atr": c.direction * (c.open - c.entry) / atr,
-                       "is_buy": int(c.side == "buy"), "is_limit": int(c.kind == "limit"),
-                       "triggered": out.triggered, "exit_reason": out.exit_reason, "win": int(out.win),
-                       "ambiguous": out.ambiguous, "resolution": bar_src, "note": out.note,
-                       "entry_ts": out.entry_ts, "exit_ts": out.exit_ts, "entry_price": out.entry_price,
-                       "exit_price": out.exit_price, "daily_source": daily.at[day, "source"]}
-                if out.triggered and qty > 0:
-                    p = trade_pnl(calc, strat["segment"], c.side, c.kind, out.entry_price, out.exit_price,
-                                  out.exit_reason, qty, strat["slippage_bps"])
-                    row.update(gross=p.gross, costs=p.costs.total, net=p.net)
-                row.update({k: f.get(k, np.nan) for k in feat_cols})
+            bars, bar_src = choose_bars(day, m5, m60, daily.loc[day], cal)
+            for row in cands:
+                lab = label_row(row, bars, bar_src, day, cal, calc, strat)
+                lab.pop("cost_breakdown", None)
+                row.update(lab)
+                row["daily_source"] = daily.at[day, "source"]
                 rows.append(row)
     return pd.DataFrame(rows)
 
@@ -118,10 +143,17 @@ def load_context_eod() -> pd.DataFrame:
 def build_dataset(symbols: list[str] | None = None) -> pd.DataFrame:
     cfg = get_settings()
     cal, calc = get_calendar(), get_cost_calculator()
-    syms = symbols or [s.code for s in cfg.symbols]
+    trade = {s.code for s in cfg.symbols}
+    syms = symbols or [s.code for s in cfg.symbols + cfg.training_symbols]
     ctx = load_context_eod()
-    parts = [build_symbol_dataset(load_symbol_data(s), cal, calc, cfg.strategy, cfg.strategy["pivot_methods"], ctx)
-             for s in syms]
+    parts = []
+    for s in syms:
+        sd = load_symbol_data(s)
+        if sd.d1.empty:
+            log.warning("no daily data for %s; skipped", s)
+            continue
+        parts.append(build_symbol_dataset(sd, cal, calc, cfg.strategy, cfg.strategy["pivot_methods"], ctx))
     df = pd.concat(parts, ignore_index=True)
+    df["is_trade_symbol"] = df["symbol"].isin(trade)
     log.info("dataset: %d candidates, %d triggered", len(df), int(df["triggered"].sum()))
     return df

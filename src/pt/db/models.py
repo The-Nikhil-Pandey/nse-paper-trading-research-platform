@@ -137,6 +137,168 @@ class ModelVersion(Base):
     promoted_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+def _run_mode():
+    return mapped_column(Enum(*RUN_MODES, name="run_mode"), default="live")
+
+
+class DailyCandidate(Base):
+    """Every valid candidate setup for a day, with the model's score. All are labeled after the close."""
+    __tablename__ = "daily_candidates"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_mode: Mapped[str] = _run_mode()
+    trade_date: Mapped[date] = mapped_column(Date)
+    symbol: Mapped[str] = mapped_column(String(32))
+    pivot_method: Mapped[str] = mapped_column(String(16))
+    setup: Mapped[str] = mapped_column(String(64))
+    base_setup: Mapped[str] = mapped_column(String(32))
+    side: Mapped[str] = mapped_column(String(4))
+    kind: Mapped[str] = mapped_column(String(8))
+    entry_level: Mapped[str] = mapped_column(String(4))
+    entry: Mapped[float] = mapped_column(Double)
+    target: Mapped[float] = mapped_column(Double)
+    stop: Mapped[float] = mapped_column(Double)
+    atr: Mapped[float] = mapped_column(Double)
+    open: Mapped[float] = mapped_column(Double)
+    qty: Mapped[int] = mapped_column(Integer)
+    rr: Mapped[float] = mapped_column(Double)
+    features: Mapped[dict] = mapped_column(JSON)
+    model_version: Mapped[str | None] = mapped_column(String(48))
+    p: Mapped[float | None] = mapped_column(Double)
+    ev_net: Mapped[float | None] = mapped_column(Double)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.utc_timestamp())
+    __table_args__ = (UniqueConstraint("run_mode", "trade_date", "symbol", "pivot_method", "setup",
+                                       name="uq_candidate"), Index("ix_cand_day", "trade_date", "symbol"))
+
+
+class CandidateOutcome(Base):
+    __tablename__ = "candidate_outcomes"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    candidate_id: Mapped[int] = mapped_column(ForeignKey("daily_candidates.id", ondelete="CASCADE"), unique=True)
+    triggered: Mapped[bool] = mapped_column(Boolean)
+    exit_reason: Mapped[str] = mapped_column(String(12))
+    win: Mapped[bool] = mapped_column(Boolean)
+    ambiguous: Mapped[bool] = mapped_column(Boolean)
+    resolution: Mapped[str] = mapped_column(String(4))
+    note: Mapped[str | None] = mapped_column(String(64))
+    entry_ts: Mapped[datetime | None] = mapped_column(DateTime)
+    entry_price: Mapped[float | None] = mapped_column(Double)
+    exit_ts: Mapped[datetime | None] = mapped_column(DateTime)
+    exit_price: Mapped[float | None] = mapped_column(Double)
+    gross: Mapped[float | None] = mapped_column(Double)
+    costs: Mapped[float | None] = mapped_column(Double)
+    net: Mapped[float | None] = mapped_column(Double)
+    resolved_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.utc_timestamp())
+
+
+class Suggestion(Base):
+    """Frozen trade suggestion. Immutable after insert (DB trigger blocks UPDATE; DELETE only for non-live)."""
+    __tablename__ = "suggestions"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_mode: Mapped[str] = _run_mode()
+    trade_date: Mapped[date] = mapped_column(Date)
+    symbol: Mapped[str] = mapped_column(String(32))
+    candidate_id: Mapped[int] = mapped_column(ForeignKey("daily_candidates.id", ondelete="CASCADE"))
+    side: Mapped[str] = mapped_column(String(4))
+    setup: Mapped[str] = mapped_column(String(64))
+    pivot_method: Mapped[str] = mapped_column(String(16))
+    entry_level: Mapped[str] = mapped_column(String(4))
+    entry: Mapped[float] = mapped_column(Double)
+    entry_rule: Mapped[str] = mapped_column(Text)
+    target: Mapped[float] = mapped_column(Double)
+    stop: Mapped[float] = mapped_column(Double)
+    rr: Mapped[float] = mapped_column(Double)
+    qty: Mapped[int] = mapped_column(Integer)
+    gross_expected: Mapped[float] = mapped_column(Double)
+    costs_expected: Mapped[float] = mapped_column(Double)
+    net_expected: Mapped[float] = mapped_column(Double)
+    net_if_win: Mapped[float] = mapped_column(Double)
+    net_if_loss: Mapped[float] = mapped_column(Double)
+    probability: Mapped[float] = mapped_column(Double)
+    prob_ci_low: Mapped[float | None] = mapped_column(Double)
+    prob_ci_high: Mapped[float | None] = mapped_column(Double)
+    confidence: Mapped[str] = mapped_column(String(8))
+    reason: Mapped[str] = mapped_column(Text)
+    top_features: Mapped[list] = mapped_column(JSON)
+    valid_from: Mapped[datetime] = mapped_column(DateTime)
+    valid_until: Mapped[datetime] = mapped_column(DateTime)
+    model_version: Mapped[str] = mapped_column(String(48))
+    frozen_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.utc_timestamp())
+    content_hash: Mapped[str] = mapped_column(String(64))
+    __table_args__ = (UniqueConstraint("run_mode", "trade_date", "symbol", "pivot_method", "setup",
+                                       name="uq_suggestion"),)
+
+
+class DayDecision(Base):
+    __tablename__ = "day_decisions"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    run_mode: Mapped[str] = _run_mode()
+    trade_date: Mapped[date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(Enum("suggestions", "no_trade", name="day_status"))
+    n_candidates: Mapped[int] = mapped_column(Integer)
+    n_suggestions: Mapped[int] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(Text)
+    best_p: Mapped[float | None] = mapped_column(Double)
+    best_ev: Mapped[float | None] = mapped_column(Double)
+    model_version: Mapped[str | None] = mapped_column(String(48))
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.utc_timestamp())
+    __table_args__ = (UniqueConstraint("run_mode", "trade_date", name="uq_day_decision"),)
+
+
+PAPER_STATUS = ("waiting", "entered", "target_hit", "stop_hit", "time_exit", "expired", "cancelled")
+
+
+class PaperTrade(Base):
+    __tablename__ = "paper_trades"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    suggestion_id: Mapped[int] = mapped_column(ForeignKey("suggestions.id", ondelete="CASCADE"), unique=True)
+    run_mode: Mapped[str] = _run_mode()
+    trade_date: Mapped[date] = mapped_column(Date)
+    symbol: Mapped[str] = mapped_column(String(32))
+    status: Mapped[str] = mapped_column(Enum(*PAPER_STATUS, name="paper_status"), default="waiting")
+    final: Mapped[bool] = mapped_column(Boolean, default=False)
+    entry_ts: Mapped[datetime | None] = mapped_column(DateTime)
+    entry_price: Mapped[float | None] = mapped_column(Double)
+    exit_ts: Mapped[datetime | None] = mapped_column(DateTime)
+    exit_price: Mapped[float | None] = mapped_column(Double)
+    ambiguous: Mapped[bool] = mapped_column(Boolean, default=False)
+    resolution: Mapped[str | None] = mapped_column(String(4))
+    qty: Mapped[int] = mapped_column(Integer)
+    gross: Mapped[float | None] = mapped_column(Double)
+    costs: Mapped[float | None] = mapped_column(Double)
+    cost_breakdown: Mapped[dict | None] = mapped_column(JSON)
+    net: Mapped[float | None] = mapped_column(Double)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.utc_timestamp(),
+                                                 onupdate=func.utc_timestamp())
+
+
+class TradeEvent(Base):
+    __tablename__ = "trade_events"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    paper_trade_id: Mapped[int] = mapped_column(ForeignKey("paper_trades.id", ondelete="CASCADE"))
+    ts: Mapped[datetime | None] = mapped_column(DateTime)
+    event: Mapped[str] = mapped_column(String(24))
+    price: Mapped[float | None] = mapped_column(Double)
+    details: Mapped[dict | None] = mapped_column(JSON)
+    __table_args__ = (UniqueConstraint("paper_trade_id", "event", name="uq_trade_event"),)
+
+
+class Mistake(Base):
+    __tablename__ = "mistakes"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    paper_trade_id: Mapped[int] = mapped_column(ForeignKey("paper_trades.id", ondelete="CASCADE"), unique=True)
+    run_mode: Mapped[str] = _run_mode()
+    trade_date: Mapped[date] = mapped_column(Date)
+    symbol: Mapped[str] = mapped_column(String(32))
+    setup: Mapped[str] = mapped_column(String(64))
+    predicted_p: Mapped[float] = mapped_column(Double)
+    outcome: Mapped[str] = mapped_column(String(16))
+    net: Mapped[float | None] = mapped_column(Double)
+    context: Mapped[dict] = mapped_column(JSON)
+    tags: Mapped[list] = mapped_column(JSON)
+    explanation: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.utc_timestamp())
+
+
 class JobRun(Base):
     __tablename__ = "job_runs"
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)

@@ -112,6 +112,7 @@ class Settings(BaseModel):
     app: AppCfg
     market: MarketCfg
     symbols: list[SymbolCfg]
+    training_symbols: list[SymbolCfg] = []
     context_symbols: list[SymbolCfg] = []
     data: DataCfg
     strategy: dict[str, Any]
@@ -120,7 +121,7 @@ class Settings(BaseModel):
     paper: dict[str, Any] = {}
 
     def symbol(self, code: str) -> SymbolCfg:
-        for s in self.symbols + self.context_symbols:
+        for s in self.symbols + self.training_symbols + self.context_symbols:
             if s.code == code:
                 return s
         raise KeyError(code)
