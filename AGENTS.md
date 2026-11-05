@@ -18,7 +18,11 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
 - Decisions taken: intraday segment (square-off 15:15), Rs 1,00,000 notional/trade, max 2 open, 3 bps slippage,
   08:45 frozen suggestions + 09:20 cancel-only open gate.
 - HARD RULE: LIVE_TRADING_ENABLED=false, no order execution code at all.
-- Phases: 1 data (done) -> 2 features/costs/model/report -> 3 suggestions/paper broker/resolution/mistakes ->
+- Phase 2 finding (reports/phase2_report.md): model AUC ~0.73 and well calibrated, but no pivot setup is
+  profitable after costs; at p>=0.70 & EV>=100 the system abstains almost always. Daily-only labels are
+  ~38% ambiguous; Angel One minute history (Phase 6) is the key improvement. Holdout already viewed - forward
+  paper trading is the clean test. Promoted model: B_all_open (all labels, rolling 3y, open + context features).
+- Phases: 1 data (done) -> 2 features/costs/model/report (done) -> 3 suggestions/paper broker/resolution/mistakes ->
   4 daily loop + versioning + deploy files -> 5 dashboard -> 6 Angel One + F&O (paper).
 
 ## Environment

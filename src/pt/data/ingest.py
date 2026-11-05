@@ -127,7 +127,8 @@ def ingest_one(sym: SymbolCfg, interval: str, now: datetime | None = None) -> In
 
         first_day = fetched["ts"].min().tz_convert(IST).date() if not fetched.empty else None
         exp_range = (first_day, cal.last_completed_session(now)) if first_day else None
-        clean, issues = validate_bars(fetched, interval, cal, cfg.data.validation, split_dates, exp_range)
+        clean, issues = validate_bars(fetched, interval, cal, cfg.data.validation, split_dates, exp_range,
+                                      check_volume=not sym.is_index)
 
         with session_scope() as s:
             current = _load_current(s, sym.code, interval, provider.name)
@@ -179,9 +180,10 @@ def _summarize(issues: list[Issue]) -> dict:
 
 def run_ingestion(symbols: list[str] | None = None, intervals: list[str] | None = None) -> list[IngestResult]:
     cfg = get_settings()
-    syms = [cfg.symbol(c) for c in symbols] if symbols else cfg.symbols
+    syms = [cfg.symbol(c) for c in symbols] if symbols else cfg.symbols + cfg.context_symbols
     ivs = intervals or list(cfg.data.intervals)
-    return [ingest_one(sym, iv) for sym in syms for iv in ivs]
+    # context series (indices) are daily-only
+    return [ingest_one(sym, iv) for sym in syms for iv in ivs if not (sym.is_index and iv != "1d")]
 
 
 def load_bars(symbol: str, interval: str, provider: str | None = None) -> pd.DataFrame:

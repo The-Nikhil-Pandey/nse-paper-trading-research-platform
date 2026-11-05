@@ -17,6 +17,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -111,6 +112,29 @@ class TradingDay(Base):
     session_close_utc: Mapped[datetime | None] = mapped_column(DateTime)
     note: Mapped[str | None] = mapped_column(String(128))
     source: Mapped[str] = mapped_column(String(32))
+
+
+class ModelVersion(Base):
+    """Every trained model is kept. Only one row per (purpose) has status='promoted' at a time."""
+    __tablename__ = "model_versions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    version: Mapped[str] = mapped_column(String(48), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.utc_timestamp())
+    algo: Mapped[str] = mapped_column(String(32))
+    variant: Mapped[str] = mapped_column(String(48))
+    train_from: Mapped[date] = mapped_column(Date)
+    train_to: Mapped[date] = mapped_column(Date)
+    n_train: Mapped[int] = mapped_column(Integer)
+    features: Mapped[list] = mapped_column(JSON)
+    params: Mapped[dict] = mapped_column(JSON)
+    metrics: Mapped[dict | None] = mapped_column(JSON, comment="validation metrics at training time")
+    config_snapshot: Mapped[dict | None] = mapped_column(JSON)
+    artifact: Mapped[bytes] = mapped_column(LargeBinary(length=2**32 - 1))
+    artifact_sha256: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(Enum("candidate", "promoted", "retired", "flagged", name="model_status"),
+                                        default="candidate")
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    promoted_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 class JobRun(Base):

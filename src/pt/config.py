@@ -66,6 +66,7 @@ class SymbolCfg(BaseModel):
     code: str
     yfinance: str
     angelone_token: str | None = None
+    is_index: bool = False
 
 
 class RetryCfg(BaseModel):
@@ -111,6 +112,7 @@ class Settings(BaseModel):
     app: AppCfg
     market: MarketCfg
     symbols: list[SymbolCfg]
+    context_symbols: list[SymbolCfg] = []
     data: DataCfg
     strategy: dict[str, Any]
     model: dict[str, Any]
@@ -118,7 +120,7 @@ class Settings(BaseModel):
     paper: dict[str, Any] = {}
 
     def symbol(self, code: str) -> SymbolCfg:
-        for s in self.symbols:
+        for s in self.symbols + self.context_symbols:
             if s.code == code:
                 return s
         raise KeyError(code)

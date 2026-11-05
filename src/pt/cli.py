@@ -82,5 +82,55 @@ def data_validate(symbol: list[str] = typer.Option(None), interval: list[str] = 
         typer.echo(line)
 
 
+model_app = typer.Typer(no_args_is_help=True, help="Dataset, experiments and model versions")
+app.add_typer(model_app, name="model")
+
+
+@model_app.command("experiment")
+def model_experiment(holdout: bool = typer.Option(False, help="Also evaluate the untouched final 6 months")) -> None:
+    """Walk-forward model selection on the development period (and optionally the one-time holdout)."""
+    import os
+
+    from pt.model.dataset import build_dataset
+    from pt.model.experiment import dump, run
+    os.makedirs("reports", exist_ok=True)
+    out = run(build_dataset(), evaluate_holdout=holdout)
+    path = "reports/phase2_metrics.json" if holdout else "reports/dev_metrics.json"
+    dump(out["report"], path)
+    typer.echo(f"selected variant: {out['report']['selected_variant']}; report: {path}")
+
+
+@model_app.command("train")
+def model_train(variant: str = typer.Option("B_all_open"), promote: bool = typer.Option(False)) -> None:
+    """Train a production model on ALL labeled data and store it as a new version."""
+    import json
+
+    from pt.config import get_settings
+    from pt.costs.factory import get_cost_calculator
+    from pt.model.dataset import build_dataset
+    from pt.model.experiment import VARIANTS
+    from pt.model.registry import save_version
+    from pt.model.train import feature_columns, fit_calibrated, prepare
+    cfg = get_settings()
+    v = next(x for x in VARIANTS if x.name == variant)
+    d = prepare(build_dataset(), get_cost_calculator(), cfg.strategy)
+    d = d[d["resolution"].isin(v.train_resolutions)]
+    if v.train_years:
+        from dateutil.relativedelta import relativedelta
+        d = d[d["trade_date"] >= d["trade_date"].max() - relativedelta(months=int(v.train_years * 12))]
+    m = fit_calibrated(d, feature_columns(d, v.use_open), calib_method=cfg.model["calibration"])
+    metrics = {}
+    try:
+        with open("reports/phase2_metrics.json", encoding="utf-8") as f:
+            r = json.load(f)
+        metrics = {"holdout_classification": r["holdout"]["classification"],
+                   "holdout_policies": r["holdout"]["policies"], "selected_variant": r["selected_variant"]}
+    except FileNotFoundError:
+        pass
+    ver = save_version(m, v.name, metrics, {"strategy": cfg.strategy, "model": cfg.model}, promote,
+                       "initial production model (trained on all data after one-time holdout check)")
+    typer.echo(f"saved {ver} (promoted={promote}) trained {m.train_range[0]}..{m.train_range[1]} n={m.n_train}")
+
+
 if __name__ == "__main__":
     app()

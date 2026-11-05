@@ -4,7 +4,11 @@ Pivot-level trade setups + calibrated ML probability, with a daily learn-from-ou
 **PAPER TRADING ONLY.** `LIVE_TRADING_ENABLED` must be `false`; the app refuses to start otherwise and
 no order-execution code exists in this codebase (a unit test enforces this).
 
-Status: **Phase 1 complete** (skeleton, config, schema, data provider, download, validation).
+Status: **Phase 2 complete** (pivots, features, costs, walk-forward model, holdout report).
+See `reports/phase2_report.md` for honest results.
+
+Model commands: `pt model experiment [--holdout]` (walk-forward selection; the holdout flag is meant to be used
+once), `pt model train [--promote]` (train on all data and store a new version in `model_versions`).
 
 ---
 

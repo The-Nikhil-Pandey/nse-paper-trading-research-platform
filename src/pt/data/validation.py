@@ -42,7 +42,8 @@ def expected_intraday_bars(interval: str, cal: TradingCalendar) -> int:
 
 def validate_bars(df: pd.DataFrame, interval: str, cal: TradingCalendar, cfg: ValidationCfg,
                   split_dates: set[date] | None = None,
-                  expected_range: tuple[date, date] | None = None) -> tuple[pd.DataFrame, list[Issue]]:
+                  expected_range: tuple[date, date] | None = None,
+                  check_volume: bool = True) -> tuple[pd.DataFrame, list[Issue]]:
     issues: list[Issue] = []
     if df.empty:
         issues.append(Issue("empty_response", "warning", details={"interval": interval}))
@@ -92,17 +93,19 @@ def validate_bars(df: pd.DataFrame, interval: str, cal: TradingCalendar, cfg: Va
         issues.append(Issue("missing_session", "warning", details={"date": d.isoformat()}))
 
     if interval == "1d":
-        issues += _daily_checks(df, cfg, split_dates)
+        issues += _daily_checks(df, cfg, split_dates, check_volume)
     else:
         issues += _intraday_checks(df, days, ist, interval, cal, cfg)
     return df.reset_index(drop=True), issues
 
 
-def _daily_checks(df: pd.DataFrame, cfg: ValidationCfg, split_dates: set[date]) -> list[Issue]:
+def _daily_checks(df: pd.DataFrame, cfg: ValidationCfg, split_dates: set[date],
+                  check_volume: bool = True) -> list[Issue]:
     out: list[Issue] = []
-    for _, r in df[df["volume"] <= 0].iterrows():
-        out.append(Issue("zero_volume", "warning", _ts(r["ts"]), {"row": _row(r)}))
-    same = (df[PRICE_COLS + ["volume"]].diff().abs().sum(axis=1) == 0)
+    if check_volume:
+        for _, r in df[df["volume"] <= 0].iterrows():
+            out.append(Issue("zero_volume", "warning", _ts(r["ts"]), {"row": _row(r)}))
+    same = (df[PRICE_COLS + (["volume"] if check_volume else [])].diff().abs().sum(axis=1) == 0)
     same.iloc[0] = False
     for _, r in df[same].iterrows():
         out.append(Issue("stale_repeat_bar", "warning", _ts(r["ts"]), {"row": _row(r)}))

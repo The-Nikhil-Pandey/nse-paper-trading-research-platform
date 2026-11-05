@@ -21,6 +21,18 @@ symbols:
     yfinance: INFY.NS
     angelone_token: null
 
+# Market context series (daily only), used as pre-open features. Indices have no volume.
+context_symbols:
+  - code: NIFTY
+    yfinance: ^NSEI
+    is_index: true
+  - code: BANKNIFTY
+    yfinance: ^NSEBANK
+    is_index: true
+  - code: INDIAVIX
+    yfinance: ^INDIAVIX
+    is_index: true
+
 data:
   provider: yfinance        # yfinance | angelone (Phase 6)
   history_years: 6          # >= 5 required; extra year gives indicator warm-up
@@ -47,7 +59,21 @@ strategy:
   min_risk_reward: 1.0
   capital_per_trade: 100000        # INR notional used to compute quantity
   max_open_trades: 2
-  slippage_bps: 3                  # per side, applied to paper fills
+  slippage_bps: 3                  # applied to market-type fills (stop entries, stop exits, time exits)
+  entry_start: "09:20"             # suggestions are frozen before this; no entry earlier
+  entry_cutoff: "14:30"            # no new entries at/after this time
+  # Candidate setups. kind=limit: enter when price comes back to the level (mean reversion);
+  # kind=stop: enter when price breaks through the level (breakout). Stop = entry -/+ stop_atr * ATR14.
+  # A setup is valid for the day only if the open is on the correct side of the entry level.
+  # Each setup expands into every (target, stop_atr) pair below - a small grid fixed in advance, NOT tuned.
+  setups:
+    s1_bounce:    {side: buy,  kind: limit, entry: S1, targets: [P, R1],  stop_atr: [0.35, 0.7]}
+    s2_bounce:    {side: buy,  kind: limit, entry: S2, targets: [S1, P],  stop_atr: [0.35, 0.7]}
+    r1_reject:    {side: sell, kind: limit, entry: R1, targets: [P, S1],  stop_atr: [0.35, 0.7]}
+    r2_reject:    {side: sell, kind: limit, entry: R2, targets: [R1, P],  stop_atr: [0.35, 0.7]}
+    r1_breakout:  {side: buy,  kind: stop,  entry: R1, targets: [R2, R3], stop_atr: [0.35, 0.7]}
+    s1_breakdown: {side: sell, kind: stop,  entry: S1, targets: [S2, S3], stop_atr: [0.35, 0.7]}
+  min_candidate_rr: 0.5            # geometry below this is cost-dominated and never generated
 
 model:
   algo: lightgbm
