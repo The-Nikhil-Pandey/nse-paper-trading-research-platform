@@ -202,8 +202,8 @@ def plan_day(day: date, daily_by_symbol: dict[str, pd.DataFrame], opens: dict[st
     else:
         n_p = int((scored["p"] >= strat["min_probability"]).sum())
         reason = (f"No trade: {len(scored)} candidates checked, {n_p} reached p >= {strat['min_probability']:.0%}, "
-                  f"none also had net expected profit >= Rs {strat['min_net_expected_profit']:.0f}. Best: {best['symbol']} "
-                  f"{best['setup']} p={best['p']:.0%}, EV Rs {best['ev_net']:.0f}.")
+                  f"none also had net expected profit >= Rs {strat['min_net_expected_profit']:.0f}. "
+                  f"Best: {best['symbol']} {best['setup']} p={best['p']:.0%}, EV Rs {best['ev_net']:.0f}.")
     plan.decision = {"status": "suggestions" if plan.suggestions else "no_trade", "n_candidates": int(len(scored)),
                      "n_suggestions": len(plan.suggestions), "best_p": float(scored["p"].max()),
                      "best_ev": float(scored["ev_net"].max()), "reason": reason}

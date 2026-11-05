@@ -156,7 +156,8 @@ def improvement_study(dataset: pd.DataFrame, min_brier_gain: float = 0.0005, max
         pool = dev if st.universe else dev[trade_mask]
         feats = feature_columns(d, True, st.trigger_time)
         pred, folds = walk_forward(pool, feats, wf_start, holdout_start,
-                                   test_months=mcfg["walk_forward"]["test_months"], train_years=3, calib_method=mcfg["calibration"], half_life_days=st.half_life_days,
+                                   test_months=mcfg["walk_forward"]["test_months"], train_years=3,
+                                   calib_method=mcfg["calibration"], half_life_days=st.half_life_days,
                                    calib_rows=pool["is_trade_symbol"])
         ev_pred = pred[pred["is_trade_symbol"]]
         res = evaluate(ev_pred, strat)
