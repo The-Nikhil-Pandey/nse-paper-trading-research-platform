@@ -15,5 +15,10 @@ def get_provider(name: str | None = None) -> DataProvider:
         from pt.data.yfinance_provider import YFinanceProvider
         return YFinanceProvider(cfg.data.retry, cfg.market.session_open)
     if name == "angelone":
-        raise NotImplementedError("AngelOneProvider is built in Phase 6")
+        from pt.config import ROOT
+        from pt.data.angel import AngelOneProvider
+        from pt.data.yfinance_provider import YFinanceProvider
+        yf_delegate = YFinanceProvider(cfg.data.retry, cfg.market.session_open)
+        return AngelOneProvider(cfg.data.retry, ROOT / ".cache", cfg.market.session_open,
+                                actions_delegate=yf_delegate)
     raise ValueError(f"unknown data provider {name!r}")

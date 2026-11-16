@@ -77,11 +77,16 @@ def diff_against_current(fetched: pd.DataFrame, current: pd.DataFrame) -> tuple[
             pd.DataFrame(revised_rows, columns=cols + ["prev_values"]), unchanged)
 
 
-def _load_current(s, symbol: str, interval: str, provider: str) -> pd.DataFrame:
-    rows = s.execute(text(
-        "SELECT ts, open, high, low, close, adj_close, volume, version FROM price_bars "
-        "WHERE symbol=:s AND `interval`=:i AND provider=:p"), {"s": symbol, "i": interval, "p": provider}).all()
-    return pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "adj_close", "volume", "version"])
+def _load_current(s, symbol: str, interval: str, provider: str | None) -> pd.DataFrame:
+    q = ("SELECT ts, open, high, low, close, adj_close, volume, version, provider FROM price_bars "
+         "WHERE symbol=:s AND `interval`=:i")
+    params = {"s": symbol, "i": interval}
+    if provider:
+        q += " AND provider=:p"
+        params["p"] = provider
+    rows = s.execute(text(q), params).all()
+    return pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "adj_close", "volume",
+                                       "version", "provider"])
 
 
 def _issue_rows(issues: list[Issue], run_id: int, symbol: str, interval: str) -> list[dict]:
@@ -101,8 +106,18 @@ def _bar_rows(df: pd.DataFrame, symbol: str, interval: str, provider: str, run_i
     return out
 
 
+def _providers_for(sym: SymbolCfg) -> tuple[object, object | None]:
+    """(primary, fallback) for a symbol. Indices have no Angel instrument in our config,
+    so they stay on yfinance; Angel failures fall back to yfinance for resilience."""
+    primary = get_provider()
+    if sym.is_index or primary.name == "yfinance":
+        return get_provider("yfinance") if sym.is_index else primary, None
+    return primary, get_provider("yfinance")
+
+
 def ingest_one(sym: SymbolCfg, interval: str, now: datetime | None = None) -> IngestResult:
-    cfg, cal, provider = get_settings(), get_calendar(), get_provider()
+    cfg, cal = get_settings(), get_calendar()
+    provider, fallback = _providers_for(sym)
     now = now or datetime.now(IST)
     icfg = cfg.data.intervals[interval]
     lookback = timedelta(days=icfg.lookback_days or 365 * cfg.data.history_years)
@@ -119,7 +134,17 @@ def ingest_one(sym: SymbolCfg, interval: str, now: datetime | None = None) -> In
         actions = provider.get_corporate_actions(sym)
         split_dates = set(actions.loc[actions["action_type"] == "split", "ex_date"]) if not actions.empty else set()
 
-        fetched = provider.get_bars(sym, interval, start, now)
+        try:
+            fetched = provider.get_bars(sym, interval, start, now)
+        except Exception:
+            if fallback is None:
+                raise
+            log.warning("%s %s: %s failed, falling back to %s", sym.code, interval,
+                        provider.name, fallback.name, exc_info=True)
+            provider = fallback
+            fetched = provider.get_bars(sym, interval, start, now)
+            with session_scope() as s2:
+                s2.get(IngestionRun, run_id).provider = provider.name
         res.rows_fetched = len(fetched)
         fetched, n_partial = drop_incomplete(fetched, interval, now, cal)
         if n_partial:
@@ -131,7 +156,7 @@ def ingest_one(sym: SymbolCfg, interval: str, now: datetime | None = None) -> In
                                       check_volume=not sym.is_index)
 
         with session_scope() as s:
-            current = _load_current(s, sym.code, interval, provider.name)
+            current = _load_current(s, sym.code, interval, provider.name).drop(columns="provider")
             new, revised, unchanged = diff_against_current(clean, current)
             if len(revised):
                 sample = [{"ts": r.ts.isoformat(), "prev": r.prev_values, "new_close": float(r.close),
@@ -186,11 +211,26 @@ def run_ingestion(symbols: list[str] | None = None, intervals: list[str] | None 
     return [ingest_one(sym, iv) for sym in syms for iv in ivs if not (sym.is_index and iv != "1d")]
 
 
+def _prefer_provider(df: pd.DataFrame, preferred: str) -> pd.DataFrame:
+    """When two providers cover the same ts, keep the preferred provider's bar."""
+    if df.empty or "provider" not in df:
+        return df
+    pref = (df["provider"] == preferred).astype(int)
+    return (df.assign(_p=pref).sort_values(["ts", "_p"])
+              .drop_duplicates("ts", keep="last").drop(columns=["_p", "provider"]))
+
+
 def load_bars(symbol: str, interval: str, provider: str | None = None) -> pd.DataFrame:
-    """Current-version bars from the DB with ts as tz-aware UTC."""
-    provider = provider or get_provider().name
+    """Current-version bars from the DB with ts as tz-aware UTC.
+
+    provider=None -> merge across providers, preferring the configured provider's bars
+    where timestamps overlap (deep yfinance history + Angel's fresher intraday)."""
     with session_scope() as s:
         df = _load_current(s, symbol, interval, provider)
+    if provider is None:
+        df = _prefer_provider(df, get_provider().name)
+    elif "provider" in df:
+        df = df.drop(columns="provider")
     if not df.empty:
         df["ts"] = pd.to_datetime(df["ts"]).dt.tz_localize("UTC")
     return df.sort_values("ts").reset_index(drop=True)
@@ -198,16 +238,23 @@ def load_bars(symbol: str, interval: str, provider: str | None = None) -> pd.Dat
 
 def load_bars_day(symbol: str, interval: str, day, provider: str | None = None) -> pd.DataFrame:
     """Current-version bars of one session, read from the raw table with an indexed filter (fast)."""
-    provider = provider or get_provider().name
+    if provider:
+        rows_q = ("SELECT ts, open, high, low, close, adj_close, volume, version, provider FROM price_bars_raw "
+                  "WHERE symbol=:s AND `interval`=:i AND provider=:p AND trade_date=:d")
+        params = {"s": symbol, "i": interval, "p": provider, "d": day}
+    else:
+        rows_q = ("SELECT ts, open, high, low, close, adj_close, volume, version, provider FROM price_bars_raw "
+                  "WHERE symbol=:s AND `interval`=:i AND trade_date=:d")
+        params = {"s": symbol, "i": interval, "d": day}
     with session_scope() as s:
-        rows = s.execute(text(
-            "SELECT ts, open, high, low, close, adj_close, volume, version FROM price_bars_raw "
-            "WHERE symbol=:s AND `interval`=:i AND provider=:p AND trade_date=:d"),
-            {"s": symbol, "i": interval, "p": provider, "d": day}).all()
-    df = pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "adj_close", "volume", "version"])
+        rows = s.execute(text(rows_q), params).all()
+    df = pd.DataFrame(rows, columns=["ts", "open", "high", "low", "close", "adj_close", "volume",
+                                     "version", "provider"])
     if df.empty:
-        return df
-    df = df.sort_values("version").drop_duplicates("ts", keep="last")
+        return df.drop(columns="provider")
+    df = df.sort_values("version").drop_duplicates(["ts", "provider"], keep="last")
+    if provider is None:
+        df = _prefer_provider(df, get_provider().name)
     df["ts"] = pd.to_datetime(df["ts"]).dt.tz_localize("UTC")
     return df.sort_values("ts").reset_index(drop=True)
 

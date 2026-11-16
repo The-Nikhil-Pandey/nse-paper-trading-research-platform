@@ -38,6 +38,15 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
   nginx conf.d/trade.nikhil-pandey.in.conf; pt-https.timer auto-runs certbot once the GoDaddy A record
   `trade -> 72.62.135.252` resolves. Redeploy: `powershell -File deploy\push.ps1 -Server root@<vps>` (commit first).
   Verify: deploy/verify_vps.sh. Local machine must NOT run scheduled jobs (VPS is the live runner).
+- Phase 6 (partial, deployed): AngelOneProvider (src/pt/data/angel.py) live on VPS — data.provider=angelone in
+  settings.live.yaml only (local dev stays yfinance). TOTP login (SmartConnect 1.5.5, pyotp 2.11.2, logzero,
+  websocket_client — also in VPS venv). Angel candles are UNADJUSTED: provider back-adjusts splits/dividends
+  via the yfinance actions delegate (verified: 327 daily rows match yfinance exactly across Aug-2025 bonus).
+  ANGEL_* in .env; API key is 8 chars (last char lowercase 'l' — devtools, not page, shows it). Static IP
+  whitelist = VPS; enforced on ORDERS only — data calls work from anywhere. Bars stored under provider=
+  'angelone'; load_bars merges providers preferring the configured one (deep yfinance history kept).
+  Indices (is_index) always use yfinance. Angel fetch failure falls back to yfinance per-symbol.
+  TODO next: re-resolve ambiguous outcomes w/ Angel 5m (95d), F&O paper support.
 - Phases: 1 data (done) -> 2 features/costs/model/report (done) -> 3 suggestions/paper broker/resolution/mistakes (done) ->
   4 daily loop + versioning + deploy files -> 5 dashboard -> 6 Angel One + F&O (paper).
 

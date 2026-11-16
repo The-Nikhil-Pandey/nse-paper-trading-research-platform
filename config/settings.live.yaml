@@ -5,6 +5,11 @@ app:
   log_level: INFO
   log_dir: /var/log/paper-trading
 
+data:
+  provider: angelone          # yfinance stays the fallback for indices and on Angel failures
+  intervals:
+    "5m": {lookback_days: 95}   # Angel limit ~100d (yfinance: 60) -> deeper intraday labels
+
 paper:
   live_status_poll_minutes: 5
   backup_dir: /var/backups/paper-trading
