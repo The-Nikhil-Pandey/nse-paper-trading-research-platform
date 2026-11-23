@@ -7,8 +7,8 @@ import {
 import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router";
 import { api, useApi } from "../lib/api";
-import { useMode, useTheme } from "../lib/state";
-import { Badge, Segmented } from "./ui";
+import { useTheme } from "../lib/state";
+import { Badge } from "./ui";
 
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
@@ -28,12 +28,10 @@ const MARKET: Record<string, { label: string; tone: string; dot?: boolean }> = {
   pre_open: { label: "Pre-open", tone: "amber" },
   closed: { label: "Market closed", tone: "zinc" },
   closed_holiday: { label: "Holiday / weekend", tone: "zinc" },
-  replay: { label: "Replay data", tone: "violet" },
 };
 
 export default function Layout() {
   const [open, setOpen] = useState(false);
-  const { mode, setMode } = useMode();
   const { isDark, toggle } = useTheme();
   const qc = useQueryClient();
   const nav = useNavigate();
@@ -86,16 +84,10 @@ export default function Layout() {
             <span className="hidden text-xs text-slate-500 md:inline">model <span className="num text-slate-700 dark:text-slate-300">{ov.data.model.version}</span></span>
           )}
           <div className="ml-auto flex items-center gap-2">
-            <Segmented value={mode} onChange={setMode} options={[{ value: "live", label: "Live" }, { value: "replay", label: "Replay" }]} />
             <button className="btn-ghost" onClick={toggle} title="Toggle theme">{isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}</button>
             <button className="btn-ghost" onClick={logout} title="Log out"><LogOut className="h-4 w-4" /></button>
           </div>
         </header>
-        {mode === "replay" && (
-          <div className="border-b border-violet-500/20 bg-violet-500/10 px-6 py-2 text-xs text-violet-700 dark:text-violet-300">
-            Showing <b>replay</b> results (the full daily loop simulated on past days). Switch to <b>Live</b> for real forward paper trading.
-          </div>
-        )}
         <main className="mx-auto w-full max-w-[1500px] flex-1 px-4 py-6 sm:px-6 lg:px-8"><Outlet /></main>
         <footer className="px-8 pb-6 text-center text-[11px] text-slate-400">
           Probabilities are model estimates, not guarantees. Paper results do not prove future profits.

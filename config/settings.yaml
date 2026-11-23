@@ -67,11 +67,11 @@ strategy:
   segment: equity_intraday
   pivot_methods: [classic, fibonacci, camarilla]
   primary_pivot_method: classic
-  min_probability: 0.70
-  min_net_expected_profit: 100.0   # INR, after all costs
+  min_probability: 0.50            # paper-only learning phase: take anything the model rates above coin-flip
+  min_net_expected_profit: 0.0     # INR, after all costs; trades that clearly lose money after costs are still skipped
   min_risk_reward: 0.5             # same as min_candidate_rr; the expected-value rule does the real filtering
   capital_per_trade: 100000        # INR notional used to compute quantity
-  max_open_trades: 2
+  max_open_trades: 4
   slippage_bps: 3                  # applied to market-type fills (stop entries, stop exits, time exits)
   entry_start: "09:20"             # suggestions are frozen before this; no entry earlier
   entry_cutoff: "14:30"            # no new entries at/after this time

@@ -1,22 +1,34 @@
-import { BrainCircuit, CircleOff, IndianRupee, Percent, Scale, Sparkles, Target } from "lucide-react";
+import { BrainCircuit, CircleOff, IndianRupee, Percent, Sparkles, Target } from "lucide-react";
+import { Link } from "react-router";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { axisProps, ChartTip, useChartColors } from "../components/charts";
 import SuggestionCard from "../components/SuggestionCard";
-import { Card, Empty, ErrorBox, Loading, PageHeader, Stat } from "../components/ui";
+import { Badge, Card, Empty, ErrorBox, Loading, PageHeader, Stat } from "../components/ui";
 import { useApi } from "../lib/api";
 import { dateFmt, inr, num, pct, pnlClass } from "../lib/format";
 
+const STATUS: Record<string, { label: string; tone: string }> = {
+  target_hit: { label: "Target", tone: "emerald" },
+  stop_hit: { label: "Stop", tone: "rose" },
+  time_exit: { label: "Time exit", tone: "amber" },
+  entered: { label: "Open", tone: "cyan" },
+  waiting: { label: "Waiting", tone: "zinc" },
+  expired: { label: "Expired", tone: "zinc" },
+};
+
 export default function Overview() {
   const { data: d, isLoading, error } = useApi<any>("/api/overview", { refetch: 60_000 });
+  const { data: trades } = useApi<any[]>("/api/trades", { refetch: 60_000 });
   const c = useChartColors();
   if (isLoading) return <div className="grid gap-4 md:grid-cols-3"><Loading /><Loading /><Loading /></div>;
   if (error) return <ErrorBox error={error} />;
-  const th = d.thresholds?.min_probability ?? 0.7;
+  const th = d.thresholds?.min_probability ?? 0.5;
   const dec = d.decision;
+  const recent = (trades ?? []).slice(0, 10);
   return (
     <>
       <PageHeader title={`Overview · ${dateFmt(d.day)}`}
-        subtitle={`Abstain-by-default: a trade is suggested only when p ≥ ${pct(th)} and net expected profit ≥ ${inr(d.thresholds?.min_net_expected_profit)} after all costs.`} />
+        subtitle={`Paper learning mode: the model may trade whenever p ≥ ${pct(th)} and expected profit after costs is ≥ ${inr(d.thresholds?.min_net_expected_profit)}.`} />
 
       <div className={`glass mb-6 flex items-start gap-4 p-5 ${dec?.status === "suggestions" ? "ring-1 ring-emerald-500/30" : ""}`}>
         <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl ${dec?.status === "suggestions" ? "bg-emerald-500/15 text-emerald-500" : "bg-violet-500/10 text-violet-400"}`}>
@@ -32,16 +44,24 @@ export default function Overview() {
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-        <Stat label="Paper P&L" icon={<IndianRupee className="h-4 w-4" />} value={<span className={pnlClass(d.cum_net)}>{inr(d.cum_net, true)}</span>}
-          sub="cumulative, after all costs" hint="Sum of realized net profit of all filled paper trades, after brokerage, STT, exchange, SEBI, stamp duty, GST and slippage." />
-        <Stat label="Win rate" icon={<Percent className="h-4 w-4" />} value={pct(d.win_rate)}
-          sub={d.win_rate_ci95 ? `95% CI ${pct(d.win_rate_ci95[0])}–${pct(d.win_rate_ci95[1])}` : "no trades yet"}
-          hint="Share of filled trades that hit the target first. The confidence interval shows how uncertain this is with the current sample size." />
-        <Stat label="Paper trades" icon={<Target className="h-4 w-4" />} value={d.trades ?? 0} sub={`${d.days_tracked ?? 0} days tracked`}
-          hint="Filled paper trades (target, stop or time exit). Expired suggestions are not counted." />
-        <Stat label="Profit factor" icon={<Scale className="h-4 w-4" />} value={d.trades ? num(d.profit_factor) : "—"}
-          sub={d.avg_net != null ? `avg ${inr(d.avg_net, true)} / trade` : "—"} hint="Gross profits ÷ gross losses after costs. Above 1 means winners outweigh losers." />
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Stat label="Today" icon={<IndianRupee className="h-4 w-4" />} value={<span className={pnlClass(d.period_pnl?.today)}>{inr(d.period_pnl?.today, true)}</span>}
+          sub={`${d.today?.trades ?? 0} closed · ${d.today?.wins ?? 0} win · ${d.today?.open ?? 0} open`}
+          hint="Net profit of today's paper trades after all costs, plus counts." />
+        <Stat label="This week" icon={<IndianRupee className="h-4 w-4" />} value={<span className={pnlClass(d.period_pnl?.week)}>{inr(d.period_pnl?.week, true)}</span>}
+          sub="Mon → today, after costs" hint="Sum of realized net P&L since Monday." />
+        <Stat label="This month" icon={<IndianRupee className="h-4 w-4" />} value={<span className={pnlClass(d.period_pnl?.month)}>{inr(d.period_pnl?.month, true)}</span>}
+          sub="1st → today, after costs" hint="Sum of realized net P&L since the 1st of this month." />
+        <Stat label="Total paper P&L" icon={<IndianRupee className="h-4 w-4" />} value={<span className={pnlClass(d.cum_net)}>{inr(d.cum_net, true)}</span>}
+          sub={`${d.trades ?? 0} trades · win rate ${d.win_rate != null ? pct(d.win_rate) : "—"}`}
+          hint="All-time realized net P&L and win rate with its confidence interval." />
+      </div>
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <Stat label="Avg confidence today" icon={<Percent className="h-4 w-4" />}
+          value={d.today?.avg_confidence != null ? pct(d.today.avg_confidence) : "—"}
+          sub="model probability of today's suggestions"
+          hint="Average calibrated probability the model assigned to today's suggestions." />
         <Stat label="Model" icon={<BrainCircuit className="h-4 w-4" />} value={d.model?.val_auc ? `AUC ${num(d.model.val_auc)}` : "—"}
           sub={d.model ? `trained to ${dateFmt(d.model.train_to)}` : "no promoted model"}
           hint="AUC on the last 40 unseen trading days at training time. 0.5 = random, 1.0 = perfect ranking." />
@@ -49,9 +69,35 @@ export default function Overview() {
 
       <div className="mt-6 grid gap-6 xl:grid-cols-5">
         <div className="space-y-4 xl:col-span-3">
-          <h2 className="label">Suggestions for {dateFmt(d.day)}</h2>
+          <h2 className="label">Today's suggestions</h2>
           {d.suggestions.length ? d.suggestions.map((s: any) => <SuggestionCard key={s.id} s={s} threshold={th} />)
-            : <div className="glass"><Empty icon={<CircleOff className="h-5 w-5" />} title="Nothing qualified">Taking fewer, higher-quality trades is the intended behaviour.</Empty></div>}
+            : <div className="glass"><Empty icon={<CircleOff className="h-5 w-5" />} title="Nothing qualified">No setup cleared the rules today.</Empty></div>}
+
+          <Card title="Recent paper trades" hint="Latest first. Full list and CSV export on the Trade log page.">
+            {recent.length ? (
+              <div className="overflow-x-auto">
+                <table className="table-x">
+                  <thead><tr><th>Date</th><th>Symbol</th><th>Side</th><th>Result</th><th>p</th><th>Net</th></tr></thead>
+                  <tbody>
+                    {recent.map((t: any) => {
+                      const st = STATUS[t.status] ?? { label: t.status, tone: "zinc" };
+                      return (
+                        <tr key={t.id}>
+                          <td className="whitespace-nowrap">{dateFmt(t.trade_date)}</td>
+                          <td className="font-medium">{t.symbol}</td>
+                          <td className={t.side === "buy" ? "text-emerald-500" : "text-rose-500"}>{t.side.toUpperCase()}</td>
+                          <td><Badge tone={st.tone}>{st.label}</Badge></td>
+                          <td className="num">{t.probability != null ? pct(t.probability) : "—"}</td>
+                          <td className={`num ${pnlClass(t.net)}`}>{t.net != null ? inr(t.net, true) : "—"}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <div className="mt-3 text-right"><Link to="/trades" className="text-xs text-violet-500 hover:underline">See all trades →</Link></div>
+              </div>
+            ) : <Empty icon={<Target className="h-5 w-5" />} title="No paper trades yet">Trades appear here once the first suggestion fills.</Empty>}
+          </Card>
         </div>
         <Card className="xl:col-span-2" title="Equity curve" hint="Cumulative net P&L after costs, by day.">
           {d.equity?.length ? (

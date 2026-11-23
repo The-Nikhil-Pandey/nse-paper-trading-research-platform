@@ -60,6 +60,17 @@ export default function Performance() {
             </BarChart>
           </ResponsiveContainer></div>
         </Card>
+        <Card title="Monthly P&L">
+          <div className="h-64"><ResponsiveContainer>
+            <BarChart data={d.monthly ?? []}>
+              <CartesianGrid stroke={c.grid} vertical={false} />
+              <XAxis dataKey="month" {...axisProps(c)} tickFormatter={(v) => v.slice(0, 7)} />
+              <YAxis {...axisProps(c)} width={60} />
+              <Tooltip content={inrTip} cursor={{ fill: c.grid }} />
+              <Bar dataKey="net" name="Net" radius={[6, 6, 0, 0]}>{(d.monthly ?? []).map((r: any, i: number) => <Cell key={i} fill={r.net >= 0 ? c.profit : c.loss} />)}</Bar>
+            </BarChart>
+          </ResponsiveContainer></div>
+        </Card>
         <Card title="By stock and setup">
           <table className="table-x">
             <thead><tr><th>Group</th><th>Trades</th><th>Win rate</th><th>Net</th></tr></thead>

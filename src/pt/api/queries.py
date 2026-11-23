@@ -132,12 +132,15 @@ def performance(run_mode: str = "live") -> dict:
     daily["drawdown"] = daily["equity"] - daily["equity"].cummax()
     wk = filled.assign(week=pd.to_datetime(filled["trade_date"]).dt.to_period("W-FRI").dt.start_time.dt.date)
     weekly = wk.groupby("week").agg(net=("net", "sum"), trades=("net", "size"), wins=("win", "sum")).reset_index()
+    mo = filled.assign(month=pd.to_datetime(filled["trade_date"]).dt.to_period("M").dt.start_time.dt.date)
+    monthly = mo.groupby("month").agg(net=("net", "sum"), trades=("net", "size"), wins=("win", "sum")).reset_index()
     by = lambda c: (filled.groupby(c).agg(trades=("net", "size"), win_rate=("win", "mean"), net=("net", "sum"))  # noqa: E731
                     .reset_index().to_dict("records"))
     filled = filled.assign(breakeven_p=np.nan)
     return clean({"metrics": trading_metrics(filled.drop(columns=["breakeven_p"])), "equity": daily.to_dict("records"),
                   "daily": daily[["trade_date", "net", "trades"]].to_dict("records"),
-                  "weekly": weekly.to_dict("records"), "by_symbol": by("symbol"),
+                  "weekly": weekly.to_dict("records"), "monthly": monthly.to_dict("records"),
+                  "by_symbol": by("symbol"),
                   "by_setup": by(filled["setup"].str.split("|").str[0].rename("setup"))})
 
 
@@ -246,14 +249,26 @@ def overview(run_mode: str = "live") -> dict:
                            ).scalar()
     perf = performance(run_mode)
     m = perf["metrics"]
+    suggs = suggestions_for(run_mode, day)
+    daily = pd.DataFrame(perf["daily"])
+    week_start, month_start = day.fromisocalendar(*day.isocalendar()[:2], 1), day.replace(day=1)
+
+    def _sum_since(d0: date) -> float:
+        return float(daily.loc[pd.to_datetime(daily["trade_date"]).dt.date >= d0, "net"].sum()) if len(daily) else 0.0
+
+    filled_today = [x for x in suggs if x["status"] in FILLED]
     return clean({
         "now": now, "day": day, "market_status": cal.market_status(now) if run_mode == "live" else "replay",
         "next_session": cal.next_trading_day(now.date()) if not cal.is_trading_day(now.date()) else now.date(),
+        "period_pnl": {"today": _sum_since(day), "week": _sum_since(week_start), "month": _sum_since(month_start)},
+        "today": {"trades": len(filled_today), "wins": sum(x["win"] for x in filled_today),
+                  "open": sum(x["status"] in ("entered", "waiting") for x in suggs),
+                  "avg_confidence": float(np.mean([x["probability"] for x in suggs])) if suggs else None},
         "model": {"version": mv.version, "train_to": mv.train_to,
                   "val_auc": (mv.metrics or {}).get("validation", {}).get("auc")} if mv else None,
         "decision": {"status": dd.status, "reason": dd.reason, "n_candidates": dd.n_candidates,
                      "best_p": dd.best_p} if dd else None,
-        "suggestions": suggestions_for(run_mode, day),
+        "suggestions": suggs,
         "cum_net": m.get("total_net", 0), "trades": m.get("trades", 0), "win_rate": m.get("win_rate"),
         "win_rate_ci95": m.get("win_rate_ci95"), "profit_factor": m.get("profit_factor"),
         "avg_net": m.get("avg_net"), "days_tracked": n_days, "equity": perf["equity"][-60:],
