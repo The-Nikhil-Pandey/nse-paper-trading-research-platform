@@ -7,6 +7,7 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
   score each with a **calibrated** ML probability (target hit before stop), and freeze suggestions with
   side, entry + trigger rule, target, stop, R:R, qty, gross/cost/net expected profit, probability, reason, validity.
 - Abstain by default: only suggest if p >= 0.70 (tunable) AND net expected profit >= Rs 100 after all costs AND R:R >= min.
+  2026-11-23 owner relaxed this for the paper-learning phase (more trades = more labels): p >= 0.50, EV >= 0, max 4 open.
 - After close: resolve every suggestion (5m -> 60m -> 1d data; same-candle target+stop = loss, marked ambiguous),
   realized net P&L after costs, mistake analysis with context, label ALL candidates (avoid selection bias),
   retrain for next day (no look-ahead: today's data only affects tomorrow), version models, promote only if not worse.
