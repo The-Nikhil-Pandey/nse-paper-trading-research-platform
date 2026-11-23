@@ -13,7 +13,7 @@ import time
 from datetime import date, datetime, timedelta
 
 import pandas as pd
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from pt.alerts.notify import send
 from pt.calendar.trading import IST, get_calendar, sync_calendar_table
@@ -168,6 +168,36 @@ def _live_bars(day: date):
     return get
 
 
+def _today_bars(day: date) -> dict[str, pd.DataFrame]:
+    """Today's 5m bar dataframes per symbol; falls back to yfinance when the primary
+    provider is rate-limited/down (paper tracking tolerates yfinance's ~1 min delay)."""
+    cal, cfg = get_calendar(), get_settings()
+    primary, yf = get_provider(), get_provider("yfinance")
+    out = {}
+    for s in _trade_symbols():
+        sc = cfg.symbol(s)
+        for prov in (primary, yf):
+            try:
+                df = prov.get_bars(sc, "5m", cal.session_open(day), _now() + timedelta(minutes=1))
+                df = df[df["ts"].dt.tz_convert(IST).dt.date == day]
+                if len(df):
+                    out[s] = df
+                    break
+            except Exception as e:
+                log.warning("%s 5m fetch failed via %s: %s", s, prov.name, e)
+    return out
+
+
+def _recent_atr(symbol: str) -> float | None:
+    from pt.data.ingest import load_bars
+    d = load_bars(symbol, "1d").tail(16)
+    if len(d) < 5:
+        return None
+    pc = d["close"].shift(1)
+    tr = pd.concat([d["high"] - d["low"], (d["high"] - pc).abs(), (d["low"] - pc).abs()], axis=1).max(axis=1)
+    return float(tr.tail(14).mean())
+
+
 def intraday(day: date | None = None) -> dict:
     now = _now()
     day = day or now.date()
@@ -176,18 +206,29 @@ def intraday(day: date | None = None) -> dict:
     def body():
         if (skip := _skip_if_holiday(day)) is not None:
             return skip
-        with session_scope() as s:
-            open_n = s.execute(select(func.count()).select_from(PaperTrade).where(
-                PaperTrade.run_mode == LIVE, PaperTrade.trade_date == day, PaperTrade.final.is_(False))).scalar()
-        if not open_n:
-            return {"_status": "skipped", "reason": "no open paper trades"}
+        cal = get_calendar()
+        dfs = _today_bars(day)
         before = _statuses(day)
-        res = update_trades(day, LIVE, _live_bars(day), get_calendar(), get_cost_calculator(), final=False, now=now)
-        for r in res:
-            if before.get(r["paper_trade_id"]) != r["status"]:
-                send(f"{r['symbol']} paper trade: {r['status']}",
-                     f"net Rs {r['net']:.0f}" if r["net"] is not None else "", "info")
-        return {"updated": res}
+        cache = {s: (bars_from_df(df, "5m", cal.session_close(day)), "5m") for s, df in dfs.items()}
+        res = update_trades(day, LIVE, lambda sym, d: cache.get(sym, ([], "5m")), cal,
+                            get_cost_calculator(), final=False, now=now)
+        # live scalp scan on the same bars (real-time signals, not the pre-frozen plan)
+        cfg = get_settings()
+        atrs = {s: _recent_atr(s) for s in dfs}
+        opens = {s: float(df.iloc[0]["open"]) for s, df in dfs.items()}
+        from pt.strategy.scalp import take_scalps
+        created = take_scalps(day, now, dfs, atrs, opens, get_cost_calculator(),
+                              cfg.strategy["capital_per_trade"], cfg.strategy["max_open_trades"],
+                              cfg.strategy["entry_cutoff"])
+        for c in created:
+            send(f"scalp entry {c['symbol']}: {c['side'].upper()} @ {c['entry']:.2f}",
+                 c["setup"], "info")
+        if res or created:
+            for r in res:
+                if before.get(r["paper_trade_id"]) != r["status"]:
+                    send(f"{r['symbol']} paper trade: {r['status']}",
+                         f"net Rs {r['net']:.0f}" if r["net"] is not None else "", "info")
+        return {"updated": len(res), "scalps": created}
     return run_job("intraday", day, body, slot=slot)
 
 

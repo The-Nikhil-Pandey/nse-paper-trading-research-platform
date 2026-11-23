@@ -53,7 +53,9 @@ export default function Charts() {
     <>
       <PageHeader title="Charts" subtitle="Daily candles with the selected day's pivot levels, and the intraday session with suggested entry, target and stop.">
         <div className="flex flex-wrap items-center gap-2">
-          <Segmented value={sym} onChange={setSym} options={symbols.map((s) => ({ value: s, label: s }))} />
+          <select className="input w-auto" value={sym} onChange={(e) => setSym(e.target.value)}>
+            {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
+          </select>
           <Segmented value={method} onChange={setMethod} options={["classic", "fibonacci", "camarilla"].map((m) => ({ value: m, label: m[0].toUpperCase() + m.slice(1) }))} />
           <input type="date" className="input w-auto" value={day} onChange={(e) => setDay(e.target.value)} />
         </div>
