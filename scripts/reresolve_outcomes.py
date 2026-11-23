@@ -10,11 +10,11 @@ Run: .venv/bin/python scripts/reresolve_outcomes.py [--apply]
 """
 import sys
 from collections import Counter
-from datetime import date, datetime
+from datetime import datetime
 
 from sqlalchemy import select, update
 
-from pt.calendar.trading import IST, get_calendar
+from pt.calendar.trading import get_calendar
 from pt.config import get_settings
 from pt.costs.factory import get_cost_calculator
 from pt.data.ingest import load_bars_day

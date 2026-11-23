@@ -61,6 +61,11 @@ class MarketData:
     def get_bars(self, sym: str, day: date):
         return choose_bars(day, self.m5[sym], self.m60[sym], self.daily[sym].loc[day], self.cal)
 
+    def vwap_maps(self) -> dict[str, dict]:
+        from pt.features.market_structure import prev_vwap_map
+        return {s: prev_vwap_map(self.m5.get(s) or {}) or prev_vwap_map(self.m60.get(s) or {})
+                for s in self.symbols}
+
 
 def replay(start: date, end: date, run_mode: str = "replay", retrain_every: int = 20,
            dataset: pd.DataFrame | None = None) -> dict:
@@ -82,7 +87,7 @@ def replay(start: date, end: date, run_mode: str = "replay", retrain_every: int 
             log.info("replay %s: retrained on %s..%s (%d rows)", day, *model.train_range, model.n_train)
         since += 1
         plan = plan_day(day, md.daily, {s: md.open_for(s, day) for s in trade_syms}, md.ctx, model, version, cal,
-                        strat, calc)
+                        strat, calc, vwap_maps=md.vwap_maps())
         res = freeze_plan(plan, run_mode, version, model.features)
         update_trades(day, run_mode, md.get_bars, cal, calc, final=True)
         label_candidates(day, run_mode, md.get_bars, cal, calc)

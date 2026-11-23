@@ -138,7 +138,8 @@ def open_job(day: date | None = None, run_mode: str = LIVE) -> dict:
         missing = [s for s, o in opens.items() if o is None]
         if missing:
             send("opening price unavailable", f"{missing}: no suggestions for these symbols today", "warning")
-        plan = plan_day(day, md.daily, opens, md.ctx, model, version, cal, cfg.strategy, calc)
+        plan = plan_day(day, md.daily, opens, md.ctx, model, version, cal, cfg.strategy, calc,
+                        vwap_maps=md.vwap_maps())
         res = freeze_plan(plan, run_mode, version, model.features)
         if plan.suggestions:
             body_txt = "\n\n".join(

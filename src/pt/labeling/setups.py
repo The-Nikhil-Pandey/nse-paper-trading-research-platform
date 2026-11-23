@@ -62,6 +62,8 @@ def parse_specs(cfg: dict) -> list[SetupSpec]:
 def make_candidate(spec: SetupSpec, symbol: str, trade_date, levels: dict[str, float], atr: float,
                    open_price: float, min_rr: float = 0.0) -> Candidate | None:
     """Return the candidate if it is valid at the open, else None."""
+    if spec.entry not in levels or spec.target not in levels:
+        return None                                          # e.g. VWAP setups on days without intraday history
     e, t = levels[spec.entry], levels[spec.target]
     if not (atr > 0) or any(x != x for x in (e, t, open_price)):  # NaN guard
         return None

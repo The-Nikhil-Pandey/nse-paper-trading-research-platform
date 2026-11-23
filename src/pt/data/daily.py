@@ -66,6 +66,7 @@ def build_daily(d1: pd.DataFrame, intraday: dict[str, pd.DataFrame], cal: Tradin
         d = pd.concat([d, pd.DataFrame(rebuilt).set_index("trade_date")]).sort_index()
         ratio = (d["adj_close"] / d["close"]).ffill()
         d["adj_close"] = d["adj_close"].fillna(d["close"] * ratio)
+    d["adj_close"] = d["adj_close"].fillna(d["close"])    # no corporate actions: adj == close
     d.index.name = "trade_date"
     return d.sort_index()[DAILY_COLS]
 

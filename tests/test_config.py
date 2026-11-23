@@ -9,8 +9,9 @@ def test_deep_merge_overrides_nested_only():
 
 def test_settings_load_and_constraints():
     s = get_settings()
-    assert {x.code for x in s.symbols} == {"HDFCBANK", "INFY"}
+    assert {"HDFCBANK", "INFY"} <= {x.code for x in s.symbols}
+    assert len(s.symbols) >= 10
     assert s.data.history_years >= 5
     assert s.app.timezone == "Asia/Kolkata"
-    assert s.strategy["min_probability"] == 0.70
-    assert s.strategy["min_net_expected_profit"] == 100.0
+    assert s.strategy["min_probability"] == 0.50
+    assert s.strategy["min_net_expected_profit"] == 0.0

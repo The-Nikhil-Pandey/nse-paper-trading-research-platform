@@ -39,10 +39,12 @@ def masked_daily(daily_full: pd.DataFrame, day: date, open_price: float) -> pd.D
 
 
 def build_day_candidates(day: date, daily_by_symbol: dict[str, pd.DataFrame], opens: dict[str, float],
-                         ctx_eod: pd.DataFrame | None, cal: TradingCalendar, strat: dict) -> pd.DataFrame:
+                         ctx_eod: pd.DataFrame | None, cal: TradingCalendar, strat: dict,
+                         vwap_maps: dict[str, dict] | None = None) -> pd.DataFrame:
     specs = parse_specs(strat["setups"])
     ctx = ctx_eod[ctx_eod.index < day] if ctx_eod is not None and not ctx_eod.empty else ctx_eod
     feat_cols = feature_cols_for(ctx)
+    vwap_maps = vwap_maps or {}
     rows = []
     for sym, daily in daily_by_symbol.items():
         o = opens.get(sym)
@@ -50,10 +52,11 @@ def build_day_candidates(day: date, daily_by_symbol: dict[str, pd.DataFrame], op
             log.warning("%s %s: no opening price; no candidates", sym, day)
             continue
         md = masked_daily(daily, day, o)
+        vw = vwap_maps.get(sym, {}).get(day)
         for method in strat["pivot_methods"]:
             feats = build_features(md, method, ctx)
             if day in feats.index:
-                rows += candidate_rows(sym, day, method, feats.loc[day], specs, strat, cal, feat_cols)
+                rows += candidate_rows(sym, day, method, feats.loc[day], specs, strat, cal, feat_cols, vw)
     return pd.DataFrame(rows)
 
 
@@ -159,8 +162,8 @@ class DayPlan:
 
 def plan_day(day: date, daily_by_symbol: dict[str, pd.DataFrame], opens: dict[str, float],
              ctx_eod: pd.DataFrame | None, model: CalibratedModel, version: str, cal: TradingCalendar,
-             strat: dict, calc: CostCalculator) -> DayPlan:
-    cands = build_day_candidates(day, daily_by_symbol, opens, ctx_eod, cal, strat)
+             strat: dict, calc: CostCalculator, vwap_maps: dict[str, dict] | None = None) -> DayPlan:
+    cands = build_day_candidates(day, daily_by_symbol, opens, ctx_eod, cal, strat, vwap_maps)
     scored = score_candidates(cands, model, strat, calc, cal)
     plan = DayPlan(day, scored)
     if scored.empty:

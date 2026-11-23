@@ -56,7 +56,7 @@ def choose_bars(day, m5: dict, m60: dict, d1_row: pd.Series, cal: TradingCalenda
 
 
 def candidate_rows(symbol: str, day, method: str, f: pd.Series, specs, strat: dict, cal: TradingCalendar,
-                   feat_cols: list[str]) -> list[dict]:
+                   feat_cols: list[str], vwap: float | None = None) -> list[dict]:
     """Unlabeled candidate rows for one (symbol, day, pivot method) from that day's feature row.
     Shared by the training dataset and the live suggestion generator (identical logic)."""
     if f["pv_source_date"] != cal.previous_trading_day(day):      # previous session missing -> pivots stale
@@ -65,6 +65,8 @@ def candidate_rows(symbol: str, day, method: str, f: pd.Series, specs, strat: di
     if not np.isfinite(atr) or not np.isfinite(f.get("vol_ratio_10_60", np.nan)) or not np.isfinite(f["open"]):
         return []                                                  # indicator warm-up / no open yet
     levels = {lv: f[f"pv_{lv}"] for lv in LEVELS}
+    if vwap and np.isfinite(vwap):
+        levels |= {"PVWAP": vwap, "PVWAP_H": vwap + 0.25 * atr, "PVWAP_L": vwap - 0.25 * atr}
     rows = []
     for spec in specs:
         c = make_candidate(spec, symbol, day, levels, atr, f["open"], strat.get("min_candidate_rr", 0.0))
@@ -77,6 +79,7 @@ def candidate_rows(symbol: str, day, method: str, f: pd.Series, specs, strat: di
                "rr": c.rr, "reward_atr": c.reward / atr, "risk_atr": c.risk / atr,
                "entry_dist_open_atr": c.direction * (c.open - c.entry) / atr,
                "is_buy": int(c.side == "buy"), "is_limit": int(c.kind == "limit")}
+        row["open_dist_vwap"] = (f["open"] - vwap) / atr if vwap and np.isfinite(vwap) else np.nan
         row.update({k: f.get(k, np.nan) for k in feat_cols})
         rows.append(row)
     return rows
@@ -102,20 +105,23 @@ def label_row(row: dict, bars, bar_src: str, day, cal: TradingCalendar, calc: Co
 
 
 def feature_cols_for(ctx_eod: pd.DataFrame | None) -> list[str]:
-    return PRE_OPEN_COLS + OPEN_COLS + (CONTEXT_COLS if ctx_eod is not None and not ctx_eod.empty else [])
+    return (PRE_OPEN_COLS + OPEN_COLS + ["open_dist_vwap"]
+            + (CONTEXT_COLS if ctx_eod is not None and not ctx_eod.empty else []))
 
 
 def build_symbol_dataset(sd: SymbolData, cal: TradingCalendar, calc: CostCalculator, strat: dict,
                          methods: list[str], ctx_eod: pd.DataFrame | None = None) -> pd.DataFrame:
     daily = build_daily(sd.d1, {"5m": sd.m5, "60m": sd.m60}, cal)
     m5, m60 = _group_by_day(sd.m5), _group_by_day(sd.m60)
+    from pt.features.market_structure import prev_vwap_map
+    vw = prev_vwap_map(m5) or prev_vwap_map(m60)
     specs = parse_specs(strat["setups"])
     feat_cols = feature_cols_for(ctx_eod)
     rows = []
     for method in methods:
         feats = build_features(daily, method, ctx_eod)
         for day, f in feats.iterrows():
-            cands = candidate_rows(sd.symbol, day, method, f, specs, strat, cal, feat_cols)
+            cands = candidate_rows(sd.symbol, day, method, f, specs, strat, cal, feat_cols, vw.get(day))
             if not cands:
                 continue
             bars, bar_src = choose_bars(day, m5, m60, daily.loc[day], cal)

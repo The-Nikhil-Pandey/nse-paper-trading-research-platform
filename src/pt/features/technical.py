@@ -90,7 +90,9 @@ def asof_previous(eod: pd.DataFrame, dates: pd.Index, max_age_days: int = 7) -> 
 
 def build_features(daily: pd.DataFrame, method: str = "classic", ctx_eod: pd.DataFrame | None = None) -> pd.DataFrame:
     """One row per trade_date D (from the 2nd available session), pre-open + open features + pivots."""
-    eod = end_of_day_indicators(daily).shift(1)            # values as of D-1 close
+    from pt.features.market_structure import structure_features
+    atr_now = _atr(daily)
+    eod = pd.concat([end_of_day_indicators(daily), structure_features(daily, atr_now)], axis=1).shift(1)
     piv = pivot_table(daily, method)
     f = eod.loc[piv.index].copy()
     if ctx_eod is not None and not ctx_eod.empty:
@@ -112,6 +114,9 @@ def build_features(daily: pd.DataFrame, method: str = "classic", ctx_eod: pd.Dat
         f[f"open_dist_{lv}"] = (o - piv[lv]) / atr
     # zone index: number of levels at or below the open (0 = below S3 ... 7 = above R3)
     f["open_zone"] = sum((o >= piv[lv]).astype(int) for lv in LEVELS)
+    # distance of today's open to the last breakout level (breakout-retest proxy)
+    if "brk_level" in f:
+        f["open_dist_brk"] = (o - f["brk_level"]) / atr
 
     out = pd.concat([f, piv.add_prefix("pv_")], axis=1)
     out["open"] = o
@@ -121,7 +126,11 @@ def build_features(daily: pd.DataFrame, method: str = "classic", ctx_eod: pd.Dat
 
 PRE_OPEN_COLS = ["ret_1", "ret_3", "ret_5", "ret_10", "atr_pct", "vol_10", "vol_20", "vol_ratio_10_60",
                  "range_pct", "range_atr", "body_atr", "close_loc", "volume_chg", "dist_sma20", "dist_sma50",
-                 "sma20_slope5", "rsi14", "pivot_width_atr", "dow"] + [f"pc_dist_{lv}" for lv in LEVELS]
+                 "sma20_slope5", "rsi14", "pivot_width_atr", "dow",
+                 "ema20_dist", "ema50_dist", "ema20_slope5", "ema_cross", "liquidity_20",
+                 "structure_score", "bos_up_5", "bos_dn_5", "choch_5", "fvg_up_atr", "fvg_dn_atr",
+                 "ob_dist_atr"] + [f"pc_dist_{lv}" for lv in LEVELS]
 CONTEXT_COLS = ["nifty_ret_1", "nifty_ret_5", "nifty_dist_sma20", "nifty_vol_20", "bank_ret_1", "bank_ret_5",
                 "bank_dist_sma20", "bank_vol_20", "vix_level", "vix_chg_5", "rel_strength_5"]
-OPEN_COLS = ["open_gap_atr", "open_gap_pct", "open_zone"] + [f"open_dist_{lv}" for lv in LEVELS]
+OPEN_COLS = ["open_gap_atr", "open_gap_pct", "open_zone", "open_dist_brk"] + [f"open_dist_{lv}" for lv in LEVELS]
+# open_dist_vwap is produced in candidate_rows (needs intraday VWAP) — listed in feature_cols_for.

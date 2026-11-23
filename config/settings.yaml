@@ -13,17 +13,11 @@ market:
   session_close: "15:30"
   square_off: "15:15"       # intraday positions are force-closed at this time
 
+# Traded universe (suggestions generated for all of these). All are large-cap, liquid,
+# intraday-friendly names; the training pool is this + training_symbols below.
 symbols:
-  - code: HDFCBANK
-    yfinance: HDFCBANK.NS
-    angelone_token: null    # filled in Phase 6
-  - code: INFY
-    yfinance: INFY.NS
-    angelone_token: null
-
-# Extra liquid stocks used ONLY to train the pooled model (more examples of pivot behaviour).
-# Suggestions are generated only for `symbols` above.
-training_symbols:
+  - {code: HDFCBANK,  yfinance: HDFCBANK.NS}
+  - {code: INFY,      yfinance: INFY.NS}
   - {code: ICICIBANK, yfinance: ICICIBANK.NS}
   - {code: KOTAKBANK, yfinance: KOTAKBANK.NS}
   - {code: AXISBANK,  yfinance: AXISBANK.NS}
@@ -33,6 +27,14 @@ training_symbols:
   - {code: WIPRO,     yfinance: WIPRO.NS}
   - {code: HCLTECH,   yfinance: HCLTECH.NS}
   - {code: TECHM,     yfinance: TECHM.NS}
+  - {code: RELIANCE,  yfinance: RELIANCE.NS}
+  - {code: TATASTEEL, yfinance: TATASTEEL.NS}
+  - {code: LT,        yfinance: LT.NS}
+  - {code: MARUTI,    yfinance: MARUTI.NS}
+
+# Extra liquid stocks used ONLY to train the pooled model (more examples of pivot behaviour).
+# Suggestions are generated only for `symbols` above.
+training_symbols: []
 
 # Market context series (daily only), used as pre-open features. Indices have no volume.
 context_symbols:
@@ -86,6 +88,11 @@ strategy:
     r2_reject:    {side: sell, kind: limit, entry: R2, targets: [R1, P],  stop_atr: [0.35, 0.7]}
     r1_breakout:  {side: buy,  kind: stop,  entry: R1, targets: [R2, R3], stop_atr: [0.35, 0.7]}
     s1_breakdown: {side: sell, kind: stop,  entry: S1, targets: [S2, S3], stop_atr: [0.35, 0.7]}
+    # VWAP scalps: previous session's VWAP as a level, tight targets/stops (learning phase).
+    vwap_bounce:  {side: buy,  kind: limit, entry: PVWAP_L, targets: [PVWAP_H, PVWAP], stop_atr: [0.25]}
+    vwap_reject:  {side: sell, kind: limit, entry: PVWAP_H, targets: [PVWAP_L, PVWAP], stop_atr: [0.25]}
+    vwap_break:   {side: buy,  kind: stop,  entry: PVWAP,   targets: [R1],             stop_atr: [0.3]}
+    vwap_break_dn: {side: sell, kind: stop, entry: PVWAP,  targets: [S1],              stop_atr: [0.3]}
   min_candidate_rr: 0.5            # geometry below this is cost-dominated and never generated
 
 model:

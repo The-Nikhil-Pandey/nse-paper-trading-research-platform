@@ -83,7 +83,7 @@ def test_select_one_per_symbol_max_two(cal):
                    ignore_index=True)
     s = score_candidates(df, StubModel(), STRAT, CALC, cal)
     sel = select(s, STRAT)
-    assert len(sel) == 2 and sel["symbol"].is_unique
+    assert len(sel) == 3 and sel["symbol"].is_unique
 
 
 def test_plan_day_no_trade_reason(cal):
