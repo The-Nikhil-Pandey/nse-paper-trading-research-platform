@@ -80,6 +80,22 @@ def _ist(dt: datetime | None) -> str | None:
 
 
 # ------------------------------------------------------------------ trades
+def timing_status(run_mode: str, entry: datetime | None, frozen: datetime | None) -> str:
+    if run_mode != "live":
+        return "replay"
+    if entry is None:
+        return "not_entered"
+    if frozen is None:
+        return "unknown"
+    return "pre_creation" if entry < frozen else "timing_eligible"
+
+
+def timing_eligible(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+    return df[df["timing_status"].isin(("timing_eligible", "replay"))]
+
+
 @ttl_cache(30)
 def trades_df(run_mode: str = "live") -> pd.DataFrame:
     with session_scope() as s:
@@ -93,6 +109,8 @@ def trades_df(run_mode: str = "live") -> pd.DataFrame:
         "entry_time": _ist(pt.entry_ts), "exit_time": _ist(pt.exit_ts), "gross": pt.gross, "costs": pt.costs,
         "net": pt.net, "ambiguous": pt.ambiguous, "resolution": pt.resolution, "reason": sg.reason,
         "valid_from": _ist(sg.valid_from), "valid_until": _ist(sg.valid_until), "model_version": sg.model_version,
+        "frozen_at": _ist(sg.frozen_at),
+        "timing_status": timing_status(run_mode, pt.entry_ts, sg.frozen_at),
         "win": int(pt.status == "target_hit")} for pt, sg in rows])
 
 
@@ -123,9 +141,15 @@ def trades_csv(run_mode: str, **filters) -> str:
 # ------------------------------------------------------------------ performance
 def performance(run_mode: str = "live") -> dict:
     df = trades_df(run_mode)
-    filled = df[df["status"].isin(FILLED)] if len(df) else df
+    recorded = df[df["status"].isin(FILLED)] if len(df) else df
+    filled = timing_eligible(recorded)
+    excluded = recorded.loc[~recorded.index.isin(filled.index)]
+    integrity = {"recorded_trades": len(recorded), "recorded_net": float(recorded["net"].sum()) if len(recorded) else 0,
+                 "excluded_trades": len(excluded), "excluded_net": float(excluded["net"].sum()) if len(excluded) else 0,
+                 "eligible_trades": len(filled), "basis": "timing-eligible only; not proof of executable returns"}
     if filled.empty:
-        return {"metrics": {"trades": 0}, "equity": [], "daily": [], "weekly": [], "by_symbol": [], "by_setup": []}
+        return {"metrics": {"trades": 0}, "integrity": integrity,
+                "equity": [], "daily": [], "weekly": [], "monthly": [], "by_symbol": [], "by_setup": []}
     daily = filled.groupby("trade_date").agg(net=("net", "sum"), costs=("costs", "sum"), trades=("net", "size"),
                                              wins=("win", "sum")).reset_index()
     daily["equity"] = daily["net"].cumsum()
@@ -137,7 +161,8 @@ def performance(run_mode: str = "live") -> dict:
     by = lambda c: (filled.groupby(c).agg(trades=("net", "size"), win_rate=("win", "mean"), net=("net", "sum"))  # noqa: E731
                     .reset_index().to_dict("records"))
     filled = filled.assign(breakeven_p=np.nan)
-    return clean({"metrics": trading_metrics(filled.drop(columns=["breakeven_p"])), "equity": daily.to_dict("records"),
+    return clean({"metrics": trading_metrics(filled.drop(columns=["breakeven_p"])), "integrity": integrity,
+                  "equity": daily.to_dict("records"),
                   "daily": daily[["trade_date", "net", "trades"]].to_dict("records"),
                   "weekly": weekly.to_dict("records"), "monthly": monthly.to_dict("records"),
                   "by_symbol": by("symbol"),
@@ -164,7 +189,7 @@ def candidates_outcomes(run_mode: str) -> pd.DataFrame:
 def calibration(run_mode: str = "live") -> dict:
     cands = candidates_outcomes(run_mode)
     tr = trades_df(run_mode)
-    filled = tr[tr["status"].isin(FILLED)] if len(tr) else tr
+    filled = timing_eligible(tr[tr["status"].isin(FILLED)]) if len(tr) else tr
     out = {"candidates": [], "suggestions": [], "over_time": [], "n_candidates": int(len(cands)),
            "n_trades": int(len(filled))}
     if len(cands):
@@ -256,7 +281,8 @@ def overview(run_mode: str = "live") -> dict:
     def _sum_since(d0: date) -> float:
         return float(daily.loc[pd.to_datetime(daily["trade_date"]).dt.date >= d0, "net"].sum()) if len(daily) else 0.0
 
-    filled_today = [x for x in suggs if x["status"] in FILLED]
+    filled_today = [x for x in suggs if x["status"] in FILLED
+                    and x["timing_status"] in ("timing_eligible", "replay")]
     return clean({
         "now": now, "day": day, "market_status": cal.market_status(now) if run_mode == "live" else "replay",
         "next_session": cal.next_trading_day(now.date()) if not cal.is_trading_day(now.date()) else now.date(),
@@ -269,6 +295,7 @@ def overview(run_mode: str = "live") -> dict:
         "decision": {"status": dd.status, "reason": dd.reason, "n_candidates": dd.n_candidates,
                      "best_p": dd.best_p} if dd else None,
         "suggestions": suggs,
+        "integrity": perf["integrity"],
         "cum_net": m.get("total_net", 0), "trades": m.get("trades", 0), "win_rate": m.get("win_rate"),
         "win_rate_ci95": m.get("win_rate_ci95"), "profit_factor": m.get("profit_factor"),
         "avg_net": m.get("avg_net"), "days_tracked": n_days, "equity": perf["equity"][-60:],
@@ -323,7 +350,7 @@ def readiness(run_mode: str = "live") -> dict:
     cfg = get_settings()
     rc = cfg.model.get("readiness", {})
     tr = trades_df(run_mode)
-    filled = tr[tr["status"].isin(FILLED)] if len(tr) else tr
+    filled = timing_eligible(tr[tr["status"].isin(FILLED)]) if len(tr) else tr
     n = int(len(filled))
     items = []
 

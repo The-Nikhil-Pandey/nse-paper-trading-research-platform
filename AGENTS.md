@@ -56,6 +56,8 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
 - Do not deploy intermediate steps. Deploy the completed repair set together at the end.
 - Scalp regression tests: `pytest tests/test_scalp.py` uses mocked database sessions with the real simulator/cost calculator; it does not validate live DB persistence.
 - Scalp entries currently remain limit-touch simulations on the next eligible 5m bar, not immediate market fills. Scalp labels use the suggestion window and timestamps are stored as naive UTC.
+- Live broker uses only whole bars starting at/after max(valid_from, frozen_at), ending by square-off. Replay simulation remains unchanged. Historical final trades are not rewritten.
+- Dashboard performance/overview, suggestion calibration and readiness use timing-eligible fills; Trade log/CSV retain all records with timing_status and frozen_at. Recorded/excluded P&L is disclosed separately. Timing eligibility is not proof of executable returns. Regression tests: tests/test_timing_reporting.py.
 
 ## Environment
 - Python: `.venv` (3.12). Run tools via `.\.venv\Scripts\...` (Windows, PowerShell).

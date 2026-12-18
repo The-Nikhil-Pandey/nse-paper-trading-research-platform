@@ -50,6 +50,9 @@ def update_trades(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCal
             if not final:
                 bars = [b for b in bars if b.end <= now]
             vf, vu = _ist(sg.valid_from), _ist(sg.valid_until)
+            if run_mode == "live":
+                vf = max(vf, _ist(sg.frozen_at))
+                bars = [b for b in bars if b.start >= vf and b.end <= square_off]
             out = simulate(bars, sg.side, _kind(sg.setup), sg.entry, sg.target, sg.stop, vf, vu, square_off)
             if out.exit_reason == "no_entry":
                 status = "expired" if (final or now >= vu) else "waiting"

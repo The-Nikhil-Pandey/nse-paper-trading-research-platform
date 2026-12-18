@@ -16,7 +16,7 @@ export default function Trades() {
 
   return (
     <>
-      <PageHeader title="Trade log" subtitle="Every suggestion ever made, with its outcome after costs.">
+      <PageHeader title="Trade log" subtitle="All recorded results, including timing-excluded history. Totals here are unfiltered recorded P&L; Overview/Performance exclude invalid timing.">
         <a className="btn" href={modeUrl(`/api/trades.csv${qs ? `?${qs}` : ""}`, mode)}><Download className="h-4 w-4" />Export CSV</a>
       </PageHeader>
       <Card className="mb-4">
@@ -33,7 +33,7 @@ export default function Trades() {
           {data!.length ? (
             <div className="overflow-x-auto">
               <table className="table-x">
-                <thead><tr>{["Date", "Symbol", "Side", "Setup", "p", "Entry", "Target", "Stop", "Entered", "Exit", "Status", "Costs", "Net"].map((h) => <th key={h}>{h}</th>)}</tr></thead>
+                <thead><tr>{["Date", "Symbol", "Side", "Setup", "p", "Entry", "Target", "Stop", "Entered", "Exit", "Status", "Timing", "Costs", "Net"].map((h) => <th key={h}>{h}</th>)}</tr></thead>
                 <tbody>{data!.map((t) => (
                   <tr key={t.id} title={t.reason}>
                     <td className="num text-xs">{dateFmt(t.trade_date)}</td>
@@ -45,6 +45,7 @@ export default function Trades() {
                     <td className="num text-xs">{t.entry_time ? `${time(t.entry_time)} @ ${px(t.entry_price)}` : "—"}</td>
                     <td className="num text-xs">{t.exit_time ? `${time(t.exit_time)} @ ${px(t.exit_price)}` : "—"}</td>
                     <td><Badge tone={STATUS[t.status]?.tone}>{STATUS[t.status]?.label}</Badge>{t.ambiguous && <Badge tone="amber" className="ml-1">ambiguous</Badge>}</td>
+                    <td title={`Created: ${t.frozen_at ?? "unknown"}`}><Badge tone={t.timing_status === "pre_creation" || t.timing_status === "unknown" ? "amber" : "slate"}>{t.timing_status ?? "unknown"}</Badge></td>
                     <td className="num text-xs">{inr(t.costs)}</td>
                     <td className={clsx("num font-medium", pnlClass(t.net))}>{inr(t.net, true)}</td>
                   </tr>))}

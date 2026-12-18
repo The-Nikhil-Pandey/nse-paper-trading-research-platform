@@ -61,7 +61,7 @@ def test_scalp_broker_lifecycle(monkeypatch, cal, side, outcome):
     direction = 1 if side == "buy" else -1
     sg = SimpleNamespace(symbol="INFY", setup="scalp_momentum", side=side,
                          entry=1000, target=1000 + direction * 10, stop=1000 - direction * 5,
-                         valid_from=utc(at(11, 5)), valid_until=utc(at(14, 30)))
+                         valid_from=utc(at(11, 5)), valid_until=utc(at(14, 30)), frozen_at=utc(at(11, 2)))
     pt = SimpleNamespace(id=1, qty=100, net=None, final=False)
     if outcome == "target_hit":
         bar = Bar(at(11, 5), at(11, 10), 1000, 1011, 999, 1010)
@@ -119,3 +119,27 @@ def test_scalp_labels_use_suggestion_window(monkeypatch, cal, hour, minute, trig
     if triggered:
         assert rows[0]["costs"] > 0
         assert rows[0]["net"] == pytest.approx(rows[0]["gross"] - rows[0]["costs"])
+
+
+@pytest.mark.parametrize("start_minute", [15, 20, 25, 30])
+@pytest.mark.parametrize("run_mode", ["live", "replay"])
+def test_broker_rejects_pre_creation_and_straddling_bars(monkeypatch, cal, start_minute, run_mode):
+    day = date(2026, 12, 18)
+    sg = SimpleNamespace(symbol="INFY", setup="scalp_momentum", side="buy", entry=1000,
+                         target=1010, stop=995, valid_from=datetime(2026, 12, 18, 3, 50),
+                         valid_until=datetime(2026, 12, 18, 9), frozen_at=datetime(2026, 12, 18, 3, 57, 59))
+    pt = SimpleNamespace(id=1, qty=100, net=None, final=False)
+    bar = Bar(datetime(2026, 12, 18, 9, start_minute, tzinfo=IST),
+              datetime(2026, 12, 18, 9, start_minute + 5, tzinfo=IST), 1000, 1012, 998, 1011)
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [(pt, sg)]
+
+    @contextmanager
+    def scope():
+        yield session
+
+    monkeypatch.setattr(broker, "session_scope", scope)
+    result = broker.update_trades(day, run_mode, lambda *args: ([bar], "5m"), cal,
+                                  ConfigCostCalculator(load_yaml("costs.yaml")), final=True)
+    eligible = start_minute >= (30 if run_mode == "live" else 20)
+    assert result[0]["status"] == ("target_hit" if eligible else "expired")

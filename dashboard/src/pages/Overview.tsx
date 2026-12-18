@@ -30,6 +30,11 @@ export default function Overview() {
       <PageHeader title={`Overview · ${dateFmt(d.day)}`}
         subtitle={`Paper learning mode: the model may trade whenever p ≥ ${pct(th)} and expected profit after costs is ≥ ${inr(d.thresholds?.min_net_expected_profit)}.`} />
 
+      <div className="glass mb-4 p-4 text-sm text-slate-500">
+        P&amp;L and win rate below use timing-eligible fills only (entry at/after suggestion creation).
+        Recorded total: {inr(d.integrity?.recorded_net, true)} · excluded: {d.integrity?.excluded_trades ?? 0} trades,
+        {" "}{inr(d.integrity?.excluded_net, true)}. All records remain in Trade log. Timing eligibility alone does not prove executable profit.
+      </div>
       <div className={`glass mb-6 flex items-start gap-4 p-5 ${dec?.status === "suggestions" ? "ring-1 ring-emerald-500/30" : ""}`}>
         <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl ${dec?.status === "suggestions" ? "bg-emerald-500/15 text-emerald-500" : "bg-violet-500/10 text-violet-400"}`}>
           {dec?.status === "suggestions" ? <Sparkles className="h-5 w-5" /> : <CircleOff className="h-5 w-5" />}

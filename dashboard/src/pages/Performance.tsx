@@ -11,11 +11,13 @@ export default function Performance() {
   if (isLoading) return <Loading h="h-96" />;
   if (error) return <ErrorBox error={error} />;
   const m = d.metrics;
-  if (!m.trades) return (<><PageHeader title="Performance" /><Card><Empty icon={<BarChart3 className="h-5 w-5" />} title="No filled paper trades yet">Performance appears after the first suggestion is entered and resolved.</Empty></Card></>);
+  const integrity = <div className="glass mb-4 p-4 text-sm text-slate-500">Timing-eligible fills only: entry at/after suggestion creation. Recorded total: {inr(d.integrity?.recorded_net, true)} · excluded: {d.integrity?.excluded_trades ?? 0} trades, {inr(d.integrity?.excluded_net, true)}. All records remain in Trade log. This timing check does not prove executable profit.</div>;
+  if (!m.trades) return (<><PageHeader title="Performance" />{integrity}<Card><Empty icon={<BarChart3 className="h-5 w-5" />} title="No timing-eligible closed trades yet">Recorded trades with missing or pre-creation entry timestamps are excluded.</Empty></Card></>);
   const inrTip = <ChartTip render={(p, l) => <><div className="font-medium">{l}</div>{p.map((x: any) => <div key={x.dataKey} className="num">{x.name}: {inr(x.value, true)}</div>)}</>} />;
   return (
     <>
       <PageHeader title="Performance" subtitle="All numbers are after brokerage, taxes, exchange fees and slippage." />
+      {integrity}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-6">
         <Stat label="Net P&L" value={<span className={pnlClass(m.total_net)}>{inr(m.total_net, true)}</span>} sub={`${m.trades} trades`} />
         <Stat label="Win rate" value={pct(m.win_rate)} sub={`CI ${pct(m.win_rate_ci95?.[0])}–${pct(m.win_rate_ci95?.[1])}`} hint="95% Wilson confidence interval." />
