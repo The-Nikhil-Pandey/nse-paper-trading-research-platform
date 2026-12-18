@@ -21,6 +21,7 @@ from pt.config import get_settings
 from pt.costs.factory import get_cost_calculator
 from pt.data.factory import get_provider
 from pt.data.ingest import run_ingestion
+from pt.data.live import bar_problem, quote_problem, read_snapshot, snapshot_path, today_bars
 from pt.db.engine import session_scope
 from pt.db.models import PaperTrade, Suggestion
 from pt.evaluation.mistakes import log_mistakes
@@ -171,26 +172,18 @@ def _live_bars(day: date):
 def _today_bars(day: date) -> dict[str, pd.DataFrame]:
     """Today's 5m bar dataframes per symbol; falls back to yfinance when the primary
     provider is rate-limited/down (paper tracking tolerates yfinance's ~1 min delay)."""
-    cal, cfg = get_calendar(), get_settings()
-    primary, yf = get_provider(), get_provider("yfinance")
-    out = {}
-    for s in _trade_symbols():
-        sc = cfg.symbol(s)
-        for prov in (primary, yf):
-            try:
-                df = prov.get_bars(sc, "5m", cal.session_open(day), _now() + timedelta(minutes=1))
-                df = df[df["ts"].dt.tz_convert(IST).dt.date == day]
-                if len(df):
-                    out[s] = df
-                    break
-            except Exception as e:
-                log.warning("%s 5m fetch failed via %s: %s", s, prov.name, e)
+    out, diagnostics = today_bars(day, _now(), get_calendar(), get_settings().symbols)
+    for symbol, frame in out.items():
+        frame.attrs["feed"] = diagnostics[symbol]
+    log.info("live candle sources: %s", diagnostics)
     return out
 
 
-def _recent_atr(symbol: str) -> float | None:
+def _recent_atr(symbol: str, day: date | None = None) -> float | None:
     from pt.data.ingest import load_bars
-    d = load_bars(symbol, "1d").tail(16)
+    d = load_bars(symbol, "1d")
+    if not d.empty:
+        d = d[d["ts"].dt.tz_convert(IST).dt.date < (day or _now().date())].tail(16)
     if len(d) < 5:
         return None
     pc = d["close"].shift(1)
@@ -207,17 +200,35 @@ def intraday(day: date | None = None) -> dict:
         if (skip := _skip_if_holiday(day)) is not None:
             return skip
         cal = get_calendar()
+        if day != _now().date() or not cal.session_open(day) <= _now() < cal.session_close(day) + timedelta(minutes=5):
+            return {"_status": "skipped", "reason": "outside current market session"}
         dfs = _today_bars(day)
+        now = _now()
+        dfs = {s: df for s, df in dfs.items() if bar_problem(df, day, now, cal) is None}
         before = _statuses(day)
         cache = {s: (bars_from_df(df, "5m", cal.session_close(day)), "5m") for s, df in dfs.items()}
         res = update_trades(day, LIVE, lambda sym, d: cache.get(sym, ([], "5m")), cal,
                             get_cost_calculator(), final=False, now=now)
         # live scalp scan on the same bars (real-time signals, not the pre-frozen plan)
         cfg = get_settings()
-        atrs = {s: _recent_atr(s) for s in dfs}
-        opens = {s: float(df.iloc[0]["open"]) for s, df in dfs.items()}
+        atrs = {s: _recent_atr(s, day) for s in dfs}
+        now = _now()
+        quotes = read_snapshot(snapshot_path("quotes"))
+        blocked = {}
+        scan = {}
+        for symbol, frame in dfs.items():
+            problem = bar_problem(frame, day, now, cal, min_bars=12)
+            if problem is None and cfg.paper.get("require_live_quotes", False):
+                problem = quote_problem(quotes, symbol, now)
+            if problem:
+                blocked[symbol] = problem
+            else:
+                frame.attrs.setdefault("feed", {}).update(observed_at=now.isoformat(),
+                                                          quote=quotes.get("quotes", {}).get(symbol))
+                scan[symbol] = frame
+        opens = {s: float(df.iloc[0]["open"]) for s, df in scan.items()}
         from pt.strategy.scalp import take_scalps
-        created = take_scalps(day, now, dfs, atrs, opens, get_cost_calculator(),
+        created = take_scalps(day, now, scan, atrs, opens, get_cost_calculator(),
                               cfg.strategy["capital_per_trade"], cfg.strategy["max_open_trades"],
                               cfg.strategy["entry_cutoff"])
         for c in created:
@@ -228,7 +239,9 @@ def intraday(day: date | None = None) -> dict:
                 if before.get(r["paper_trade_id"]) != r["status"]:
                     send(f"{r['symbol']} paper trade: {r['status']}",
                          f"net Rs {r['net']:.0f}" if r["net"] is not None else "", "info")
-        return {"updated": len(res), "scalps": created}
+        return {"updated": len(res), "scalps": created, "scan_blocked": blocked,
+                "data_unavailable": sorted(set(_trade_symbols()) - set(dfs)),
+                "sources": {s: df.attrs.get("feed") for s, df in dfs.items()}}
     return run_job("intraday", day, body, slot=slot)
 
 

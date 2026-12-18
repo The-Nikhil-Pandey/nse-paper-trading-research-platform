@@ -143,3 +143,20 @@ def test_broker_rejects_pre_creation_and_straddling_bars(monkeypatch, cal, start
                                   ConfigCostCalculator(load_yaml("costs.yaml")), final=True)
     eligible = start_minute >= (30 if run_mode == "live" else 20)
     assert result[0]["status"] == ("target_hit" if eligible else "expired")
+
+
+def test_missing_live_data_does_not_expire_waiting_trade(monkeypatch, cal):
+    pt = SimpleNamespace(id=1, status="waiting", final=False)
+    sg = SimpleNamespace(symbol="INFY")
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [(pt, sg)]
+
+    @contextmanager
+    def scope():
+        yield session
+
+    monkeypatch.setattr(broker, "session_scope", scope)
+    result = broker.update_trades(date(2026, 12, 18), "live", lambda *args: ([], "5m"), cal,
+                                  ConfigCostCalculator(load_yaml("costs.yaml")), final=False,
+                                  now=datetime(2026, 12, 18, 15, 15, tzinfo=IST))
+    assert result == [] and pt.status == "waiting" and not pt.final

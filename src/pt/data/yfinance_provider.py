@@ -43,7 +43,7 @@ class YFinanceProvider(DataProvider):
     def _history(self, ticker: str, **kw) -> pd.DataFrame:
         for attempt in self._retrying():
             with attempt:
-                df = yf.Ticker(ticker).history(auto_adjust=False, actions=False, raise_errors=True, **kw)
+                df = yf.Ticker(ticker).history(auto_adjust=False, actions=False, raise_errors=True, timeout=10, **kw)
                 if df is None:
                     raise ProviderError(f"yfinance returned None for {ticker}")
                 return df

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Lock
@@ -68,7 +70,6 @@ class AngelOneProvider(DataProvider):
         self._api = None
         self._tokens: dict[str, str] | None = None
         self._lock = Lock()
-        self._last_call = 0.0
 
     # ---- session ---------------------------------------------------------
 
@@ -81,7 +82,7 @@ class AngelOneProvider(DataProvider):
         if not (s.angel_api_key.get_secret_value() and s.angel_client_code
                 and s.angel_pin.get_secret_value() and s.angel_totp_secret.get_secret_value()):
             raise ProviderError("ANGEL_* credentials missing in .env")
-        api = SmartConnect(api_key=s.angel_api_key.get_secret_value())
+        api = SmartConnect(api_key=s.angel_api_key.get_secret_value(), timeout=10)
         totp = pyotp.TOTP(s.angel_totp_secret.get_secret_value()).now()
         resp = api.generateSession(clientCode=s.angel_client_code,
                                    password=s.angel_pin.get_secret_value(), totp=totp)
@@ -94,11 +95,20 @@ class AngelOneProvider(DataProvider):
         return api
 
     def _throttle(self):
-        with self._lock:
-            wait = self._min_interval_s - (time.monotonic() - self._last_call)
+        if self._min_interval_s <= 0:
+            return
+        self._cache_dir.mkdir(parents=True, exist_ok=True)
+        path = self._cache_dir / "angel_rate_limit.sqlite3"
+        with self._lock, closing(sqlite3.connect(path, timeout=10)) as conn, conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS throttle (id INTEGER PRIMARY KEY, last_call REAL NOT NULL)")
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT last_call FROM throttle WHERE id = 1").fetchone()
+            last = row[0] if row else 0
+            wait = min(self._min_interval_s, max(0, last + self._min_interval_s - time.time()))
             if wait > 0:
                 time.sleep(wait)
-            self._last_call = time.monotonic()
+            conn.execute("INSERT INTO throttle (id, last_call) VALUES (1, ?) "
+                         "ON CONFLICT(id) DO UPDATE SET last_call=excluded.last_call", (time.time(),))
 
     def _retrying(self) -> Retrying:
         return Retrying(stop=stop_after_attempt(self._retry.attempts),

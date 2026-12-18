@@ -62,6 +62,10 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
 - Training reliability repairs: streamed cost preparation, int8 one-hot features, intermediate dataset/model release, elapsed stage logs. No timeout/resource-limit increase; VPS performance must be measured after final deployment.
 - Job runner holds a MySQL advisory lock per job/mode across all slots, handles SIGTERM as a recorded failure, resets retry completion fields, and recovers orphan running rows only after exclusive lock acquisition. SIGKILL cannot be handled in-process; recovery occurs at next invocation. Tests: tests/test_training_reliability.py (mocked DB/lock connection).
 
+- Live-feed repairs (not deployed until final batch): pt-feed.service / `pt job feed` shares Angel NSE LTP quotes with TLS verification, heartbeat, watchdog/reconnect and atomic .cache/live_quotes.json snapshots; only APP_ENV=live may run it. No credentials are written to snapshots. Stream authentication/latency must be checked on VPS at deployment.
+- Intraday timer is now once/minute; signals and exits remain completed 5m candle simulations, NOT tick execution. Shared candle cache avoids refetching the same completed bucket. Live providers use one attempt, 10s request timeout and no current-day corporate-action delegate; Angel rate limits trigger a persisted 2-minute cooldown. A shared SQLite cache lock spaces historical requests across provider instances/processes (not only within one process). Other ingestion retry policies remain unchanged.
+- Live scalp entries require complete contiguous session candles plus <=15s exchange/receipt-age quotes when paper.require_live_quotes=true (live overlay). Invalid/stale/partial/gap data blocks entries; missing live candles do not expire waiting trades. ATR excludes today's partial daily candle. Feed provenance is saved in scalp candidate features. Tests: tests/test_live_feed.py (synthetic packets/providers, no live auth).
+
 ## Environment
 - Python: `.venv` (3.12). Run tools via `.\.venv\Scripts\...` (Windows, PowerShell).
 - Tests: `.\.venv\Scripts\python -m pytest` (add `$env:PT_TEST_DB="1"` for live-DB tests).

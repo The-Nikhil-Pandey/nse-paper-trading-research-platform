@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from pt.alerts.notify import send
 from pt.calendar.trading import IST, get_calendar
 from pt.config import ROOT, get_secrets, get_settings
+from pt.data.live import bar_problem, completed_bars, quote_problem, read_snapshot, snapshot_path
 from pt.db.engine import session_scope
 from pt.db.models import JobRun, PriceBarRaw
 from pt.jobs.runner import run_job
@@ -91,7 +92,24 @@ def health_report(now: datetime | None = None) -> dict:
         since = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
         failed = s.execute(select(JobRun).where(JobRun.status == "failed", JobRun.started_at >= since)).scalars().all()
         problems += [f"failed job in last 24h: {j.idempotency_key}" for j in failed]
+    quotes = read_snapshot(snapshot_path("quotes"))
+    feed = {s.code: quote_problem(quotes, s.code, now) for s in cfg.symbols}
+    if cfg.paper.get("require_live_quotes", False) and cal.market_status(now) == "open":
+        problems += [f"live quote unavailable for {symbol}: {reason}" for symbol, reason in feed.items() if reason]
+        if now >= cal.session_open(now.date()) + timedelta(minutes=6):
+            import pandas as pd
+            cached = read_snapshot(snapshot_path("candles")).get("symbols", {})
+            for symbol in cfg.symbols:
+                try:
+                    frame = completed_bars(pd.DataFrame(cached.get(symbol.code, {}).get("bars", [])),
+                                           now.date(), now, cal)
+                    problem = bar_problem(frame, now.date(), now, cal)
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    problem = "invalid candle cache"
+                if problem:
+                    problems.append(f"live candles unavailable for {symbol.code}: {problem}")
     return {"now": now.isoformat(), "market_status": cal.market_status(now), "data_freshness_5m": fresh,
+            "live_quote_problems": feed,
             "jobs": jobs, "provider": cfg.data.provider, "cost_calculator": cfg.costs["calculator"],
             "problems": problems, "ok": not problems}
 

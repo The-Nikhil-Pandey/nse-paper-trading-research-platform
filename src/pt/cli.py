@@ -151,6 +151,12 @@ def job_open(day: str = typer.Option(None)) -> None:
     _echo(open_job(_day(day)))
 
 
+@job_app.command("feed")
+def job_feed() -> None:
+    from pt.jobs.feed import run_feed
+    run_feed()
+
+
 @job_app.command("intraday")
 def job_intraday() -> None:
     """Every 5 min in market hours: advance live paper trades."""

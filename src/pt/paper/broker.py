@@ -47,6 +47,8 @@ def update_trades(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCal
                                 PaperTrade.final.is_(False))).all()
         for pt, sg in rows:
             bars, src = get_bars(sg.symbol, day)
+            if not bars and not final:
+                continue
             if not final:
                 bars = [b for b in bars if b.end <= now]
             vf, vu = _ist(sg.valid_from), _ist(sg.valid_until)

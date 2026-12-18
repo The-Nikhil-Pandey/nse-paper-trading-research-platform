@@ -51,8 +51,11 @@ WantedBy=timers.target
 EOF
 done < "$APP/deploy/systemd/timers.txt"
 install -m 644 "$APP/deploy/systemd/pt-api.service" /etc/systemd/system/
+install -m 644 "$APP/deploy/systemd/pt-feed.service" /etc/systemd/system/
 systemctl daemon-reload
 for t in premarket open intraday postmarket backup health; do systemctl enable --now "pt-$t.timer"; done
+systemctl enable --now pt-feed.service
+systemctl restart pt-feed.service
 systemctl enable --now pt-api.service
 systemctl restart pt-api.service
 
