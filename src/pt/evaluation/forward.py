@@ -10,7 +10,7 @@ import pandas as pd
 from pt.calendar.trading import IST
 from pt.evaluation.metrics import calibration_table, max_drawdown, select_trades
 
-PROTOCOL = "forward-v1"
+PROTOCOL = "forward-v2"
 
 
 def execution_protocol() -> dict:

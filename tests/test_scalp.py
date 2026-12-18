@@ -38,7 +38,7 @@ def test_scalp_signal_creates_records_with_real_cost_calculator(monkeypatch, sid
     inserts = [call.args[0] for call in session.execute.call_args_list if call.args[0].is_insert]
     assert [stmt.table.name for stmt in inserts] == [
         "daily_candidates", "suggestions", "paper_trades", "trade_events"]
-    assert inserts[0].compile().params["features"]["execution_protocol"]["id"] == "forward-v1"
+    assert inserts[0].compile().params["features"]["execution_protocol"]["id"] == "forward-v2"
     values = inserts[1].compile().params
     assert values["costs_expected"] > 0
     assert values["net_if_win"] > 0

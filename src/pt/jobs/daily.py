@@ -9,8 +9,11 @@ Every job: skipped on NSE holidays/weekends, idempotent via run_job, alerts on f
 from __future__ import annotations
 
 import logging
+import math
 import time
 from datetime import date, datetime, timedelta
+from queue import Empty, Queue
+from threading import Event, Thread
 
 import pandas as pd
 from sqlalchemy import select
@@ -21,7 +24,7 @@ from pt.config import get_settings
 from pt.costs.factory import get_cost_calculator
 from pt.data.factory import get_provider
 from pt.data.ingest import run_ingestion
-from pt.data.live import bar_problem, quote_problem, read_snapshot, snapshot_path, today_bars
+from pt.data.live import bar_problem, live_providers, quote_problem, read_snapshot, snapshot_path, today_bars
 from pt.db.engine import session_scope
 from pt.db.models import PaperTrade, Suggestion
 from pt.evaluation.mistakes import log_mistakes
@@ -114,32 +117,89 @@ def _resolve_pending(today: date) -> dict:
 
 
 # ---------------------------------------------------------------- open
-def _today_open(sym: str, day: date, wait_minutes: int = 15) -> float | None:
-    """Official opening price (pre-open auction) from today's daily bar - the same field the model was trained on.
-    Falls back to the first 5m bar's open. Retries while the provider catches up."""
-    cal, provider, cfg = get_calendar(), get_provider(), get_settings()
-    sc = cfg.symbol(sym)
-    deadline = time.monotonic() + wait_minutes * 60
-    while True:
-        now = _now()
+def _today_open(sym: str, day: date, provider) -> float | None:
+    """Read only the current session's daily open; intraday proxies are not official opening prices."""
+    cal, cfg, now = get_calendar(), get_settings(), _now()
+    start = cal.session_open(day)
+    if now.date() != day or now <= start:
+        return None
+    d1 = provider.get_bars(cfg.symbol(sym), "1d", start, min(now, start + timedelta(hours=1)))
+    if not isinstance(d1, pd.DataFrame) or not {"ts", "open"}.issubset(d1.columns) or d1.empty:
+        return None
+    stamps = pd.to_datetime(d1["ts"], errors="coerce")
+    if stamps.dt.tz is None:
+        return None
+    rows = d1.loc[stamps.eq(start)]
+    if len(rows) != 1:
+        return None
+    value = rows.iloc[0]["open"]
+    if pd.isna(value) or pd.api.types.is_bool_dtype(type(value)):
+        return None
+    price = float(value)
+    return price if math.isfinite(price) and price > 0 else None
+
+
+def _today_opens(symbols: list[str], day: date, wait_minutes: float = 15, providers: tuple | None = None) -> tuple:
+    """One deadline for the batch. The daemon worker performs provider reads, never trading-record writes.
+    A stuck SDK cannot hold the CLI job open; late results are discarded and the worker stops after its current read.
+    """
+    if not math.isfinite(wait_minutes) or not 0 < wait_minutes <= 15:
+        raise ValueError("opening fetch budget must be positive and at most 15 minutes")
+    started = time.monotonic()
+    deadline = started + wait_minutes * 60
+    providers = live_providers() if providers is None else providers
+    opens = dict.fromkeys(symbols)
+    details = {sym: {"observed_attempts": 0, "source": None, "last_problem": "daily open unavailable within budget"}
+               for sym in symbols}
+    queue, stop = Queue(), Event()
+
+    def fetch():
+        pending = list(opens)
         try:
-            d1 = provider.get_bars(sc, "1d", cal.session_open(day), cal.session_open(day) + timedelta(hours=1))
-            d1 = d1[d1["ts"].dt.tz_convert(IST).dt.date == day]
-            if len(d1) and pd.notna(d1.iloc[0]["open"]) and d1.iloc[0]["open"] > 0:
-                return float(d1.iloc[0]["open"])
-            bars = provider.get_bars(sc, "5m", cal.session_open(day), now + timedelta(minutes=1))
-            bars = bars[bars["ts"].dt.tz_convert(IST).dt.date == day]
-            if len(bars):
-                first = bars.iloc[0]
-                if first["ts"].tz_convert(IST).time() == cal.open_t:
-                    return float(first["open"])
-                log.warning("%s: first bar of %s is %s, not 09:15", sym, day, first["ts"])
-                return float(first["open"])
-        except Exception as e:
-            log.warning("%s open fetch failed: %s", sym, e)
-        if time.monotonic() > deadline:
-            return None
-        time.sleep(60)
+            while pending and not stop.is_set() and time.monotonic() < deadline:
+                for sym in pending[:]:
+                    for provider in providers:
+                        if stop.is_set() or time.monotonic() >= deadline:
+                            return
+                        try:
+                            price = _today_open(sym, day, provider)
+                            problem = None if price is not None else "missing/invalid official daily open"
+                        except Exception as exc:
+                            price, problem = None, type(exc).__name__
+                        if stop.is_set():
+                            return
+                        queue.put((sym, price, provider.name, problem, _now().isoformat()))
+                        if price is not None:
+                            pending.remove(sym)
+                            break
+                if pending:
+                    stop.wait(min(60, max(0, deadline - time.monotonic())))
+        finally:
+            queue.put(None)
+
+    Thread(target=fetch, name="paper-opening-data", daemon=True).start()
+    try:
+        while any(value is None for value in opens.values()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                result = queue.get(timeout=remaining)
+            except Empty:
+                break
+            if result is None or time.monotonic() >= deadline:
+                break
+            sym, price, source, problem, observed = result
+            details[sym]["observed_attempts"] += 1
+            details[sym]["last_problem"] = problem
+            if price is not None:
+                opens[sym] = price
+                details[sym].update(source=source, observed_at=observed)
+    finally:
+        stop.set()
+    return opens, {"basis": "current-session provider daily open only; no intraday proxy",
+                   "budget_seconds": wait_minutes * 60, "elapsed_seconds": time.monotonic() - started,
+                   "symbols": details, "missing": [sym for sym, value in opens.items() if value is None]}
 
 
 def open_job(day: date | None = None, run_mode: str = LIVE) -> dict:
@@ -154,11 +214,18 @@ def open_job(day: date | None = None, run_mode: str = LIVE) -> dict:
         cfg, cal, calc = get_settings(), get_calendar(), get_cost_calculator()
         version, model = load_promoted()
         syms = _trade_symbols()
-        md = MarketData.load(syms)
-        opens = {s: _today_open(s, day) for s in syms}
-        missing = [s for s, o in opens.items() if o is None]
+        opens, opening_data = _today_opens(syms, day)
+        missing = opening_data["missing"]
         if missing:
             send("opening price unavailable", f"{missing}: no suggestions for these symbols today", "warning")
+        status = {"_status": "failed" if missing else "success", "opens": opens,
+                  "opening_data": opening_data, "model_version": version}
+        if missing:
+            status["reason"] = "official daily opening data unavailable for some symbols"
+        available = [s for s in syms if opens[s] is not None]
+        if not available:
+            return status
+        md = MarketData.load(available)
         plan = plan_day(day, md.daily, opens, md.ctx, model, version, cal, cfg.strategy, calc,
                         vwap_maps=md.vwap_maps())
         res = freeze_plan(plan, run_mode, version, model.features)
@@ -171,7 +238,7 @@ def open_job(day: date | None = None, run_mode: str = LIVE) -> dict:
             send(f"{len(plan.suggestions)} paper suggestion(s) for {day}", body_txt, "info")
         else:
             send(f"no trade today ({day})", plan.decision.get("reason", ""), "info")
-        return {**res, "opens": opens, "model_version": version}
+        return {**res, **status}
     return run_job("open", day, body, run_mode=run_mode)
 
 
