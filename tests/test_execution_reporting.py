@@ -165,3 +165,12 @@ def test_postmarket_incomplete_data_stays_pending_and_can_be_recovered(monkeypat
     assert result[0]["status"] == ("time_exit" if entered else "expired")
 
 
+@pytest.mark.parametrize("missing_first", [False, True])
+def test_missing_candle_blocks_later_optimistic_target(missing_first):
+    from pt.paper.broker import _live_prefix
+    start = datetime(2026, 12, 18, 11, 5, tzinfo=IST)
+    first = Bar(start, start + timedelta(minutes=5), 1000, 1002, 999, 1001)
+    later = Bar(start + timedelta(minutes=10), start + timedelta(minutes=15), 1001, 1012, 1000, 1011)
+    prefix = _live_prefix([later] if missing_first else [first, later], start,
+                          start.replace(hour=15, minute=15), start.replace(hour=9, minute=15))
+    assert prefix == ([] if missing_first else [first])
