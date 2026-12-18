@@ -13,6 +13,7 @@ import pandas as pd
 from sqlalchemy import insert, select
 
 from pt.calendar.trading import IST
+from pt.config import get_settings
 from pt.db.engine import session_scope
 from pt.db.models import DailyCandidate, PaperTrade, Suggestion, TradeEvent
 
@@ -102,8 +103,9 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
             if rr < 0.3:
                 continue
             from pt.paper.pnl import expected_net
-            ev = expected_net(calc, "intraday", sig["side"], "limit", sig["entry"], sig["target"],
-                              sig["stop"], qty, 0.55, 3.0)
+            strat = get_settings().strategy
+            ev = expected_net(calc, strat["segment"], sig["side"], "limit", sig["entry"], sig["target"],
+                              sig["stop"], qty, 0.55, strat["slippage_bps"])
             with session_scope() as s:
                 cid = s.execute(insert(DailyCandidate).values(
                     run_mode="live", trade_date=day, symbol=sym, pivot_method="live",
