@@ -51,6 +51,12 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
 - Phases: 1 data (done) -> 2 features/costs/model/report (done) -> 3 suggestions/paper broker/resolution/mistakes (done) ->
   4 daily loop + versioning + deploy files -> 5 dashboard -> 6 Angel One + F&O (paper).
 
+## Incremental repair workflow (owner request, December 2026)
+- Complete one repair step, verify it, commit it separately, report the problem/fix/benefit, then wait for "next".
+- Do not deploy intermediate steps. Deploy the completed repair set together at the end.
+- Scalp regression tests: `pytest tests/test_scalp.py` uses mocked database sessions with the real simulator/cost calculator; it does not validate live DB persistence.
+- Scalp entries currently remain limit-touch simulations on the next eligible 5m bar, not immediate market fills. Scalp labels use the suggestion window and timestamps are stored as naive UTC.
+
 ## Environment
 - Python: `.venv` (3.12). Run tools via `.\.venv\Scripts\...` (Windows, PowerShell).
 - Tests: `.\.venv\Scripts\python -m pytest` (add `$env:PT_TEST_DB="1"` for live-DB tests).

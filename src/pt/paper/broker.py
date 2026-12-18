@@ -76,6 +76,8 @@ def update_trades(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCal
 
 
 def _kind(setup: str) -> str:
+    if setup in ("scalp_orb_break", "scalp_vwap_reclaim", "scalp_vwap_reject", "scalp_momentum"):
+        return "limit"
     return get_settings().strategy["setups"][setup.split("|")[0]]["kind"]
 
 
@@ -96,8 +98,22 @@ def label_candidates(day: date, run_mode: str, get_bars: BarGetter, cal: Trading
         rows = []
         for c in cands:
             bars, src = get_bars(c.symbol, day)
-            lab = label_row({"side": c.side, "kind": c.kind, "entry": c.entry, "target": c.target, "stop": c.stop,
-                             "qty": c.qty}, bars, src, day, cal, calc, strat)
+            if c.model_version == "scalp-live-v1":
+                sg = s.execute(select(Suggestion).where(Suggestion.candidate_id == c.id)).scalar_one()
+                sq_txt = get_settings().market.square_off
+                square_off = cal.session_close(day).replace(hour=int(sq_txt[:2]), minute=int(sq_txt[3:]))
+                out = simulate(bars, c.side, c.kind, c.entry, c.target, c.stop,
+                               _ist(sg.valid_from), _ist(sg.valid_until), square_off)
+                lab = {"triggered": out.triggered, "exit_reason": out.exit_reason, "win": out.win,
+                       "ambiguous": out.ambiguous, "note": out.note, "entry_ts": out.entry_ts,
+                       "exit_ts": out.exit_ts, "entry_price": out.entry_price, "exit_price": out.exit_price}
+                if out.triggered:
+                    pnl = trade_pnl(calc, strat["segment"], c.side, c.kind, out.entry_price, out.exit_price,
+                                    out.exit_reason, c.qty, strat["slippage_bps"])
+                    lab.update(gross=pnl.gross, costs=pnl.costs.total, net=pnl.net)
+            else:
+                lab = label_row({"side": c.side, "kind": c.kind, "entry": c.entry, "target": c.target, "stop": c.stop,
+                                 "qty": c.qty}, bars, src, day, cal, calc, strat)
             rows.append({"candidate_id": c.id, "triggered": lab["triggered"], "exit_reason": lab["exit_reason"],
                          "win": bool(lab["win"]), "ambiguous": bool(lab["ambiguous"]), "resolution": src,
                          "note": lab["note"] or None, "entry_ts": _utc(lab["entry_ts"]),

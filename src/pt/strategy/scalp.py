@@ -12,7 +12,7 @@ from datetime import date, datetime
 import pandas as pd
 from sqlalchemy import insert, select
 
-from pt.calendar.trading import IST
+from pt.calendar.trading import IST, UTC
 from pt.config import get_settings
 from pt.db.engine import session_scope
 from pt.db.models import DailyCandidate, PaperTrade, Suggestion, TradeEvent
@@ -78,8 +78,14 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
                 opens: dict[str, float], calc, notional: float, max_open: int, cutoff: str) -> list[dict]:
     """Create scalp paper trades from live signals. live_bars: {sym: today's 5m df}."""
     cutoff_t = datetime.strptime(cutoff, "%H:%M").time()
-    if now.astimezone(IST).time() >= cutoff_t:
+    now = now.astimezone(IST)
+    valid_from = pd.Timestamp(now).ceil("5min").to_pydatetime()
+    valid_until = datetime.combine(day, cutoff_t, IST)
+    if now.date() != day or valid_from >= valid_until:
         return []
+    created_at = now.astimezone(UTC).replace(tzinfo=None)
+    valid_from = valid_from.astimezone(UTC).replace(tzinfo=None)
+    valid_until = valid_until.astimezone(UTC).replace(tzinfo=None)
     with session_scope() as s:
         open_n = s.execute(select(PaperTrade).where(PaperTrade.run_mode == "live",
                                                   PaperTrade.trade_date == day,
@@ -95,6 +101,8 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
         if atr is None or op is None:
             continue
         for sig in signals_for(sym, bars, atr, op):
+            if slots <= 0:
+                break
             if (sym, sig["setup"]) in done:
                 continue
             qty = max(1, int(notional // sig["entry"]))
@@ -117,19 +125,19 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
                 sid = s.execute(insert(Suggestion).values(
                     run_mode="live", trade_date=day, symbol=sym, candidate_id=cid, side=sig["side"],
                     setup=sig["setup"], pivot_method="live", entry_level="LIVE", entry=sig["entry"],
-                    entry_rule=f"{sig['side'].upper()} ~{sig['entry']:.2f} (scalp signal, immediate)",
+                    entry_rule=f"{sig['side'].upper()} LIMIT @ {sig['entry']:.2f}; next eligible 5m bar touch only",
                     target=sig["target"], stop=sig["stop"], rr=rr, qty=qty,
                     gross_expected=ev["gross_expected"], costs_expected=ev["costs_expected"],
                     net_expected=ev["net_expected"],
                     net_if_win=ev["net_win"], net_if_loss=ev["net_loss"],
                     probability=0.55, prob_ci_low=None, prob_ci_high=None, confidence="scalp",
                     reason=sig["reason"], top_features=[],
-                    valid_from=now, valid_until=datetime.combine(day, cutoff_t, IST),
+                    valid_from=valid_from, valid_until=valid_until,
                     model_version="scalp-live-v1", content_hash="")).inserted_primary_key[0]
                 pid = s.execute(insert(PaperTrade).values(
                     suggestion_id=sid, run_mode="live", trade_date=day, symbol=sym, status="waiting",
                     qty=qty)).inserted_primary_key[0]
-                s.execute(insert(TradeEvent).values(paper_trade_id=pid, ts=now, event="created",
+                s.execute(insert(TradeEvent).values(paper_trade_id=pid, ts=created_at, event="created",
                                                     price=sig["entry"]))
             created.append({"symbol": sym, **{k: sig[k] for k in ("setup", "side", "entry")}})
             done.add((sym, sig["setup"]))

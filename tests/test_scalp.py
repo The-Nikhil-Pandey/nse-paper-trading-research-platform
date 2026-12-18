@@ -1,13 +1,16 @@
 from contextlib import contextmanager
 from datetime import date, datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pandas as pd
 import pytest
 
-from pt.calendar.trading import IST
+from pt.calendar.trading import IST, UTC
 from pt.config import load_yaml
 from pt.costs.config_calculator import ConfigCostCalculator
+from pt.labeling.resolve import Bar
+from pt.paper import broker
 from pt.strategy import scalp
 
 
@@ -26,11 +29,11 @@ def test_scalp_signal_creates_records_with_real_cost_calculator(monkeypatch, sid
     signal = {"setup": "scalp_momentum", "side": side, "entry": 1000.0,
               "target": 1000 + direction * 10, "stop": 1000 - direction * 5, "reason": "test signal"}
     monkeypatch.setattr(scalp, "session_scope", scope)
-    monkeypatch.setattr(scalp, "signals_for", lambda *args: [signal])
+    monkeypatch.setattr(scalp, "signals_for", lambda *args: [signal, {**signal, "setup": "scalp_vwap_reclaim"}])
     day = date(2026, 12, 18)
-    created = scalp.take_scalps(day, datetime(2026, 12, 18, 11, 0, tzinfo=IST),
+    created = scalp.take_scalps(day, datetime(2026, 12, 18, 11, 2, tzinfo=IST),
                                 {"INFY": pd.DataFrame()}, {"INFY": 20.0}, {"INFY": 1000.0},
-                                ConfigCostCalculator(load_yaml("costs.yaml")), 100000, 4, "14:30")
+                                ConfigCostCalculator(load_yaml("costs.yaml")), 100000, 1, "14:30")
     assert len(created) == 1
     inserts = [call.args[0] for call in session.execute.call_args_list if call.args[0].is_insert]
     assert [stmt.table.name for stmt in inserts] == [
@@ -40,3 +43,79 @@ def test_scalp_signal_creates_records_with_real_cost_calculator(monkeypatch, sid
     assert values["net_if_win"] > 0
     assert values["net_if_loss"] < 0
     assert values["net_expected"] == pytest.approx(values["gross_expected"] - values["costs_expected"])
+    assert values["valid_from"] == datetime(2026, 12, 18, 5, 35)
+    assert values["valid_until"] == datetime(2026, 12, 18, 9, 0)
+
+
+@pytest.mark.parametrize("side", ["buy", "sell"])
+@pytest.mark.parametrize("outcome", ["target_hit", "stop_hit", "time_exit", "expired", "entered"])
+def test_scalp_broker_lifecycle(monkeypatch, cal, side, outcome):
+    day = date(2026, 12, 18)
+
+    def at(hour, minute):
+        return datetime(2026, 12, 18, hour, minute, tzinfo=IST)
+
+    def utc(dt):
+        return dt.astimezone(UTC).replace(tzinfo=None)
+
+    direction = 1 if side == "buy" else -1
+    sg = SimpleNamespace(symbol="INFY", setup="scalp_momentum", side=side,
+                         entry=1000, target=1000 + direction * 10, stop=1000 - direction * 5,
+                         valid_from=utc(at(11, 5)), valid_until=utc(at(14, 30)))
+    pt = SimpleNamespace(id=1, qty=100, net=None, final=False)
+    if outcome == "target_hit":
+        bar = Bar(at(11, 5), at(11, 10), 1000, 1011, 999, 1010)
+    elif outcome == "stop_hit":
+        bar = Bar(at(11, 5), at(11, 10), 1000, 1001, 994, 995)
+    elif outcome == "expired":
+        bar = Bar(at(11, 5), at(11, 10), 1002, 1004, 1001, 1003)
+    else:
+        bar = Bar(at(11, 5), at(11, 10), 1000, 1002, 999, 1001)
+    if side == "sell":
+        bar = Bar(bar.start, bar.end, 2000 - bar.o, 2000 - bar.l, 2000 - bar.h, 2000 - bar.c)
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [(pt, sg)]
+
+    @contextmanager
+    def scope():
+        yield session
+
+    monkeypatch.setattr(broker, "session_scope", scope)
+    final = outcome != "entered"
+    result = broker.update_trades(day, "live", lambda *args: ([bar], "5m"), cal,
+                                  ConfigCostCalculator(load_yaml("costs.yaml")), final=final,
+                                  now=at(16, 5) if final else at(11, 10))
+    assert result[0]["status"] == outcome
+    assert pt.final == final
+    if outcome not in ("expired", "entered"):
+        assert pt.costs > 0
+        assert pt.net == pytest.approx(pt.gross - pt.costs)
+
+
+@pytest.mark.parametrize("hour,minute,triggered", [(10, 0, False), (11, 5, True)])
+def test_scalp_labels_use_suggestion_window(monkeypatch, cal, hour, minute, triggered):
+    day = date(2026, 12, 18)
+    c = SimpleNamespace(id=1, side="buy", kind="limit", entry=1000, target=1010, stop=995,
+                        qty=100, model_version="scalp-live-v1", symbol="INFY")
+    sg = SimpleNamespace(valid_from=datetime(2026, 12, 18, 5, 35),
+                         valid_until=datetime(2026, 12, 18, 9, 0))
+    bars = [Bar(datetime(2026, 12, 18, hour, minute, tzinfo=IST),
+                datetime(2026, 12, 18, hour, minute + 5, tzinfo=IST),
+                1000, 1012, 998, 1011)]
+    session = MagicMock()
+    session.execute.return_value.scalars.return_value.all.return_value = [c]
+    session.execute.return_value.scalar_one.return_value = sg
+
+    @contextmanager
+    def scope():
+        yield session
+
+    monkeypatch.setattr(broker, "session_scope", scope)
+    assert broker.label_candidates(day, "live", lambda *args: (bars, "5m"), cal,
+                                    ConfigCostCalculator(load_yaml("costs.yaml"))) == 1
+    rows = session.execute.call_args.args[1]
+    assert rows[0]["triggered"] is triggered
+    assert rows[0]["exit_reason"] == ("target" if triggered else "no_entry")
+    if triggered:
+        assert rows[0]["costs"] > 0
+        assert rows[0]["net"] == pytest.approx(rows[0]["gross"] - rows[0]["costs"])
