@@ -59,6 +59,9 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
 - Live broker uses only whole bars starting at/after max(valid_from, frozen_at), ending by square-off. Replay simulation remains unchanged. Historical final trades are not rewritten.
 - Dashboard performance/overview, suggestion calibration and readiness use timing-eligible fills; Trade log/CSV retain all records with timing_status and frozen_at. Recorded/excluded P&L is disclosed separately. Timing eligibility is not proof of executable returns. Regression tests: tests/test_timing_reporting.py.
 
+- Training reliability repairs: streamed cost preparation, int8 one-hot features, intermediate dataset/model release, elapsed stage logs. No timeout/resource-limit increase; VPS performance must be measured after final deployment.
+- Job runner holds a MySQL advisory lock per job/mode across all slots, handles SIGTERM as a recorded failure, resets retry completion fields, and recovers orphan running rows only after exclusive lock acquisition. SIGKILL cannot be handled in-process; recovery occurs at next invocation. Tests: tests/test_training_reliability.py (mocked DB/lock connection).
+
 ## Environment
 - Python: `.venv` (3.12). Run tools via `.\.venv\Scripts\...` (Windows, PowerShell).
 - Tests: `.\.venv\Scripts\python -m pytest` (add `$env:PT_TEST_DB="1"` for live-DB tests).

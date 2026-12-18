@@ -55,12 +55,14 @@ def prepare(df: pd.DataFrame, calc: CostCalculator, strat: dict) -> pd.DataFrame
     d = df[df["triggered"] & (df["qty"] > 0)].copy()
     for c in CATEGORICAL:
         for v in sorted(df[c].unique()):
-            d[f"{c}={v}"] = (d[c] == v).astype(int)
-    ev = [expected_net(calc, strat["segment"], r.side, r.kind, r.entry, r.target, r.stop, int(r.qty), 0.5,
-                       strat["slippage_bps"]) for r in d.itertuples()]
-    d["net_win"] = [e["net_win"] for e in ev]
-    d["net_loss"] = [e["net_loss"] for e in ev]
-    d["breakeven_p"] = [e["breakeven_p"] for e in ev]
+            d[f"{c}={v}"] = (d[c] == v).astype("int8")
+    def values():
+        for r in d.itertuples():
+            ev = expected_net(calc, strat["segment"], r.side, r.kind, r.entry, r.target, r.stop, int(r.qty), 0.5,
+                              strat["slippage_bps"])
+            yield from (ev["net_win"], ev["net_loss"], ev["breakeven_p"])
+    ev = np.fromiter(values(), dtype=np.float64, count=len(d) * 3).reshape(-1, 3)
+    d[["net_win", "net_loss", "breakeven_p"]] = ev
     d["trade_date"] = pd.to_datetime(d["trade_date"]).dt.date
     if "entry_minutes" in d:
         from pt.config import get_settings

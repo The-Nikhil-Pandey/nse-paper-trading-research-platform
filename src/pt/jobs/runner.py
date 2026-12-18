@@ -5,15 +5,19 @@ exception is re-raised so systemd marks the unit failed and its Restart= policy 
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+import signal
+import threading
 import traceback
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from pt.alerts.notify import send
-from pt.db.engine import session_scope
+from pt.db.engine import get_engine, session_scope
 from pt.db.models import JobRun
 
 log = logging.getLogger(__name__)
@@ -23,8 +27,54 @@ def job_key(name: str, day: date, run_mode: str, slot: str = "") -> str:
     return f"{name}:{run_mode}:{day.isoformat()}" + (f":{slot}" if slot else "")
 
 
+class JobInterrupted(RuntimeError):
+    pass
+
+
+@contextmanager
+def termination_guard():
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupted(signum, frame):
+        raise JobInterrupted(f"job terminated by signal {signum}")
+
+    previous = signal.signal(signal.SIGTERM, interrupted)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@contextmanager
+def job_lock(name: str, run_mode: str):
+    lock = "pt-job:" + hashlib.sha256(f"{name}:{run_mode}".encode()).hexdigest()[:48]
+    with get_engine().connect() as conn:
+        acquired = conn.execute(text("SELECT GET_LOCK(:lock, 0)"), {"lock": lock}).scalar()
+        if acquired != 1:
+            raise RuntimeError(f"job {name}/{run_mode} is already running; lock unavailable")
+        try:
+            yield
+        finally:
+            conn.execute(text("SELECT RELEASE_LOCK(:lock)"), {"lock": lock})
+
+
 def run_job(name: str, day: date, fn: Callable[[], dict | None], run_mode: str = "live", slot: str = "",
             force: bool = False) -> dict:
+    with job_lock(name, run_mode):
+        with session_scope() as s:
+            interrupted = s.execute(select(JobRun).where(JobRun.job_name == name, JobRun.run_mode == run_mode,
+                                                         JobRun.status == "running")).scalars().all()
+            for jr in interrupted:
+                jr.status, jr.finished_at = "failed", datetime.now(UTC).replace(tzinfo=None)
+                jr.error = "Previous attempt lost its job lock before recording completion; interrupted or disconnected"
+                log.warning("recovering interrupted job %s", jr.idempotency_key)
+        return _run_job(name, day, fn, run_mode, slot, force)
+
+
+def _run_job(name: str, day: date, fn: Callable[[], dict | None], run_mode: str, slot: str,
+             force: bool) -> dict:
     key = job_key(name, day, run_mode, slot)
     now = datetime.now(UTC).replace(tzinfo=None)
     with session_scope() as s:
@@ -38,10 +88,12 @@ def run_job(name: str, day: date, fn: Callable[[], dict | None], run_mode: str =
             s.add(jr)
         else:
             jr.status, jr.attempts, jr.started_at, jr.error = "running", jr.attempts + 1, now, None
+            jr.finished_at, jr.details = None, None
     try:
-        details = fn() or {}
+        with termination_guard():
+            details = fn() or {}
         status = details.pop("_status", "success")
-    except Exception as e:
+    except (Exception, KeyboardInterrupt) as e:
         err = f"{type(e).__name__}: {e}"
         with session_scope() as s:
             jr = s.execute(select(JobRun).where(JobRun.idempotency_key == key)).scalar_one()

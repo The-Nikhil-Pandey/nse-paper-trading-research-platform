@@ -10,8 +10,10 @@ Today's data never influences today's suggestions: training uses trade_date < to
 """
 from __future__ import annotations
 
+import gc
 import logging
 from datetime import date
+from time import perf_counter
 
 import numpy as np
 import pandas as pd
@@ -49,18 +51,33 @@ def gate_decision(challenger: dict, current: dict | None, n_train_new: int, max_
 def retrain_and_gate(today: date, dataset: pd.DataFrame | None = None) -> dict:
     cfg = get_settings()
     gate_cfg = cfg.model["promotion"]
+    started = perf_counter()
+    log.info("retrain %s: building dataset", today)
     ds = dataset if dataset is not None else build_dataset()
+    log.info("retrain %s: preparing %d rows (elapsed %.1fs)", today, len(ds), perf_counter() - started)
     d = prepare(ds, get_cost_calculator(), cfg.strategy)
+    del ds
     d = d[d["trade_date"] < today]                                    # leakage guard
-    val_pool = d[d["is_trade_symbol"] & d["resolution"].isin(INTRADAY)]
-    days = np.array(sorted(val_pool["trade_date"].unique()))
-    val_start = days[-gate_cfg["validation_days"]]
+    val_mask = d["is_trade_symbol"] & d["resolution"].isin(INTRADAY)
+    days = np.array(sorted(d.loc[val_mask, "trade_date"].unique()))
+    validation_days = gate_cfg["validation_days"]
+    if len(days) < validation_days:
+        raise ValueError(f"need {validation_days} intraday validation sessions; found {len(days)}")
+    val_start = days[-validation_days]
+    log.info("retrain %s: fitting challenger, %d prepared rows (elapsed %.1fs)",
+             today, len(d), perf_counter() - started)
+    gc.collect()
     chal = train_production(None, before=val_start, prepared=d)
-    val = add_predictions(val_pool[val_pool["trade_date"] >= val_start], chal)
+    val = add_predictions(d[val_mask & (d["trade_date"] >= val_start)], chal)
     vm = classification_metrics(val["win"].to_numpy(), val["p"].to_numpy())
     vm.update(window_from=str(val_start), window_to=str(days[-1]))
-
+    del chal, val, val_mask
+    gc.collect()
+    log.info("retrain %s: fitting final model (elapsed %.1fs)", today, perf_counter() - started)
     final = train_production(None, before=today, prepared=d)
+    del d
+    gc.collect()
+    log.info("retrain %s: evaluating gate and saving (elapsed %.1fs)", today, perf_counter() - started)
     current = promoted_info()
     ok, reasons = gate_decision(vm, current, final.n_train, gate_cfg["max_brier_degradation"])
     reason = "passed gate" if ok else "; ".join(reasons)
