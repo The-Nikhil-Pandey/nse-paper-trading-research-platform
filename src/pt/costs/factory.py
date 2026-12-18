@@ -7,13 +7,17 @@ from pt.config import get_settings, load_yaml
 from pt.costs.base import CostCalculator
 
 
+def get_cost_rates() -> dict:
+    return load_yaml(get_settings().costs["file"].split("/")[-1])
+
+
 @lru_cache
 def get_cost_calculator(name: str | None = None) -> CostCalculator:
     cfg = get_settings().costs
     name = name or cfg["calculator"]
     if name == "config":
         from pt.costs.config_calculator import ConfigCostCalculator
-        return ConfigCostCalculator(load_yaml(cfg["file"].split("/")[-1]))
+        return ConfigCostCalculator(get_cost_rates())
     if name == "angelone":
         raise NotImplementedError("AngelOneCostCalculator is built in Phase 6")
     raise ValueError(f"unknown cost calculator {name!r}")

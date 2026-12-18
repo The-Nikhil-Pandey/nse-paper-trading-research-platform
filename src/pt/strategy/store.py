@@ -7,6 +7,7 @@ from sqlalchemy import insert, select
 
 from pt.db.engine import session_scope
 from pt.db.models import DailyCandidate, DayDecision, PaperTrade, Suggestion, TradeEvent
+from pt.evaluation.forward import execution_protocol
 from pt.strategy.suggest import DayPlan
 
 CAND_FIELDS = ("symbol", "pivot_method", "setup", "base_setup", "side", "kind", "entry_level", "entry", "target",
@@ -28,11 +29,13 @@ def freeze_plan(plan: DayPlan, run_mode: str, version: str, feature_names: list[
                                                   DayDecision.trade_date == plan.day)).first():
             return {"status": "already_frozen", "day": str(plan.day)}
         if not plan.candidates.empty:
+            protocol = execution_protocol()
             feats = [f for f in feature_names if f in plan.candidates.columns and "=" not in f]
             rows = []
             for r in plan.candidates.to_dict("records"):
                 fj = {f: _clean(r[f]) for f in feats}
                 fj["p_by_bucket"] = r.get("p_by_bucket")
+                fj["execution_protocol"] = protocol
                 fj["window_from_min"], fj["window_until_min"] = _clean(r["window_from_min"]), _clean(
                     r["window_until_min"])
                 rows.append({**{k: _clean(r[k]) for k in CAND_FIELDS}, "run_mode": run_mode, "trade_date": plan.day,

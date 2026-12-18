@@ -9,7 +9,10 @@ from sqlalchemy import delete
 
 from pt.model.lifecycle import gate_decision
 
-GOOD = {"brier": 0.140, "brier_baseline": 0.160, "n": 900}
+GOOD = {"brier": 0.140, "brier_baseline": 0.160, "n": 900, "ece": 0.02, "fresh_data": True,
+        "policy": {"n": 30, "days": 20, "total_net": 3000, "stressed_net": 2400,
+                   "avg_net_ci95": [50, 150], "max_drawdown": -100},
+        "incumbent_comparison": {"comparable": True, "metrics": {"brier": 0.140}, "policy": {"total_net": 2900}}}
 
 
 def test_gate_promotes_skilled_model():

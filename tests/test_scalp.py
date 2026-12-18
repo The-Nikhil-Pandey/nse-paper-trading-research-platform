@@ -38,6 +38,7 @@ def test_scalp_signal_creates_records_with_real_cost_calculator(monkeypatch, sid
     inserts = [call.args[0] for call in session.execute.call_args_list if call.args[0].is_insert]
     assert [stmt.table.name for stmt in inserts] == [
         "daily_candidates", "suggestions", "paper_trades", "trade_events"]
+    assert inserts[0].compile().params["features"]["execution_protocol"]["id"] == "forward-v1"
     values = inserts[1].compile().params
     assert values["costs_expected"] > 0
     assert values["net_if_win"] > 0
@@ -110,6 +111,14 @@ def test_scalp_labels_use_suggestion_window(monkeypatch, cal, hour, minute, trig
     bars = [Bar(datetime(2026, 12, 18, hour, minute, tzinfo=IST),
                 datetime(2026, 12, 18, hour, minute + 5, tzinfo=IST),
                 1000, 1012, 998, 1011)]
+    if triggered:
+        signal_bar = bars[0]
+        bars = []
+        cursor = cal.session_open(day)
+        while cursor < cal.session_close(day).replace(hour=15, minute=15):
+            bars.append(signal_bar if cursor == signal_bar.start else
+                        Bar(cursor, cursor + timedelta(minutes=5), 1002, 1004, 1001, 1003))
+            cursor += timedelta(minutes=5)
     session = MagicMock()
     session.execute.return_value.scalars.return_value.all.return_value = [c]
     session.execute.return_value.scalar_one.return_value = sg

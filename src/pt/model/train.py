@@ -157,6 +157,11 @@ def fit_calibrated(d: pd.DataFrame, features: list[str], params: dict | None = N
 
 def add_predictions(d: pd.DataFrame, m: CalibratedModel) -> pd.DataFrame:
     out = d.copy()
+    for feature in m.features:
+        if feature not in out:
+            if not feature.startswith(tuple(f"{key}=" for key in CATEGORICAL)):
+                raise ValueError(f"required model feature unavailable: {feature}")
+            out[feature] = np.int8(0)
     out["p_raw"] = m.predict_raw(out)
     out["p"] = m.predict(out)
     out["ev_net"] = out["p"] * out["net_win"] + (1 - out["p"]) * out["net_loss"] * m.expected_loss_factor(

@@ -11,7 +11,8 @@ import pandas as pd
 from sqlalchemy import func, select
 
 from pt.calendar.trading import IST, UTC, get_calendar
-from pt.config import get_settings, load_yaml
+from pt.config import get_settings
+from pt.costs.factory import get_cost_rates
 from pt.db.engine import session_scope
 from pt.db.models import (
     CandidateOutcome,
@@ -23,6 +24,7 @@ from pt.db.models import (
     PaperTrade,
     Suggestion,
 )
+from pt.evaluation.forward import forward_cohorts
 from pt.evaluation.metrics import calibration_table, trading_metrics, wilson_ci
 
 FILLED = ("target_hit", "stop_hit", "time_exit")
@@ -105,13 +107,16 @@ def strategy_engine(version: str | None) -> str:
 def execution_view(pt, side: str) -> dict:
     breakdown = getattr(pt, "cost_breakdown", None) or {}
     execution = breakdown.get("execution", {})
+    protocol = execution.get("protocol") or {}
     legs = breakdown.get("legs", [])
     entry = legs[0]["price"] if len(legs) == 2 else pt.entry_price
     exit_price = legs[1]["price"] if len(legs) == 2 else pt.exit_price
     error = None
     if all(x is not None for x in (entry, exit_price, pt.net, pt.costs)):
         error = (1 if side == "buy" else -1) * (exit_price - entry) * pt.qty - pt.costs - pt.net
-    return {"fill_model": execution.get("fill_model", "legacy/unversioned"),
+    return {"protocol_id": protocol.get("id"), "policy_hash": protocol.get("hash"),
+            "protocol_verified": execution.get("protocol_verified") is True,
+            "fill_model": execution.get("fill_model", "legacy/unversioned"),
             "cost_version": execution.get("cost_version"), "slippage_cost": execution.get("slippage_cost"),
             "accounting_entry_price": entry, "accounting_exit_price": exit_price,
             "pnl_reconciliation_error": error}
@@ -194,7 +199,7 @@ def execution_report(recorded: pd.DataFrame, filled: pd.DataFrame) -> dict:
             drag = float(turnover * bps / 10000)
             stress.append({"extra_bps_per_leg": bps, "additional_drag": drag,
                            "net": float(covered["net"].sum()) - drag})
-    rates = load_yaml("costs.yaml")
+    rates = get_cost_rates()
     return {"by_engine": engines, "by_fill_model": cohorts,
             "execution_stress": {"covered_trades": len(covered), "excluded_trades": len(filled) - len(covered),
                                  "scenarios": stress,
@@ -421,63 +426,69 @@ def chart(symbol: str, day: date | None, run_mode: str = "live", days: int = 120
 
 
 # ------------------------------------------------------------------ readiness
-def readiness(run_mode: str = "live") -> dict:
-    cfg = get_settings()
-    rc = cfg.model.get("readiness", {})
+@ttl_cache(60)
+def forward_evaluation(run_mode: str = "live") -> dict:
     tr = trades_df(run_mode)
-    filled = timing_eligible(tr[tr["status"].isin(FILLED)]) if len(tr) else tr
-    n = int(len(filled))
+    filled = tr[tr["status"].isin(FILLED)] if len(tr) else tr
+    if run_mode != "live" or filled.empty:
+        return clean(forward_cohorts(filled, {}, run_mode))
+    with session_scope() as s:
+        models = {r.version: {"train_to": r.train_to, "promoted_at": r.promoted_at,
+                               "active": r.status == "promoted"} for r in s.execute(select(
+            ModelVersion.version, ModelVersion.train_to, ModelVersion.promoted_at, ModelVersion.status))}
+        pending = {r[0] for r in s.execute(select(DailyCandidate.trade_date).outerjoin(
+            CandidateOutcome, CandidateOutcome.candidate_id == DailyCandidate.id).where(
+            DailyCandidate.run_mode == "live", CandidateOutcome.id.is_(None)).distinct())}
+    pending |= set(tr.loc[~tr["final"], "trade_date"])
+    return clean(forward_cohorts(filled, models, run_mode, blocked_dates=pending))
+
+
+def readiness(run_mode: str = "live") -> dict:
+    rc = get_settings().model.get("readiness", {})
+    report = forward_evaluation(run_mode)
     items = []
 
     def add(key, label, ok, value, requirement, explain, insufficient=False):
         items.append({"key": key, "label": label, "status": "insufficient" if insufficient else
                       ("pass" if ok else "fail"), "value": value, "requirement": requirement, "explain": explain})
 
-    span = (filled["trade_date"].max() - filled["trade_date"].min()).days + 1 if n else 0
-    add("duration", "Paper-trading history", span >= rc.get("min_calendar_days", 14) and n > 0, f"{span} days",
-        f">= {rc.get('min_calendar_days', 14)} calendar days (2+ weeks)",
-        "Enough time has passed to see different market days.", insufficient=n == 0)
-    min_n = rc.get("min_trades", 100)
-    add("sample", "Resolved paper trades", n >= min_n, n, f">= {min_n}",
-        "Below ~100 trades, win rates are mostly luck (confidence intervals are too wide).", insufficient=n < min_n)
-    m = trading_metrics(filled) if n else {}
-    if n:
-        be = float((-filled["net"].where(filled["net"] < 0).mean()) /
-                   (filled["net"].where(filled["net"] > 0).mean() - filled["net"].where(filled["net"] < 0).mean())) \
-            if (filled["net"] > 0).any() and (filled["net"] < 0).any() else 0.5
-        lo = m["win_rate_ci95"][0]
-        add("winrate", "Win rate beats break-even (95% sure)", lo > be, f"{m['win_rate']:.0%} (low {lo:.0%})",
-            f"lower bound > break-even {be:.0%}", "Using realized average win and loss after costs.",
-            insufficient=n < min_n)
-        add("target", "Accuracy at your target", m["win_rate"] >= cfg.strategy["min_probability"] and n >= min_n,
-            f"{m['win_rate']:.0%}", f">= {cfg.strategy['min_probability']:.0%} on >= {min_n} trades",
-            "Your stated goal: suggested trades should win at least as often as the probability threshold.",
-            insufficient=n < min_n)
-        add("expectancy", "Positive net expectancy (95% sure)", m["avg_net_ci95"][0] > 0,
-            f"Rs {m['avg_net']:.0f}/trade (low Rs {m['avg_net_ci95'][0]:.0f})", "lower bound > Rs 0",
-            "Average profit per trade after ALL costs, with bootstrap confidence interval.", insufficient=n < min_n)
-        dd_lim = rc.get("max_drawdown_rs", 10000)
-        add("drawdown", "Drawdown within limit", -m["max_drawdown"] <= dd_lim, f"Rs {-m['max_drawdown']:.0f}",
-            f"<= Rs {dd_lim:,}", "Largest peak-to-trough fall of the paper equity curve.")
-    else:
-        for k, lbl in (("winrate", "Win rate beats break-even (95% sure)"), ("target", "Accuracy at your target"),
-                       ("expectancy", "Positive net expectancy (95% sure)"), ("drawdown", "Drawdown within limit")):
-            add(k, lbl, False, "-", "-", "No resolved paper trades yet.", insufficient=True)
-    cal = calibration(run_mode)
-    ece = cal.get("ece")
-    add("calibration", "Probabilities are calibrated", ece is not None and ece <= rc.get("max_ece", 0.05),
-        f"{ece:.3f}" if ece is not None else "-", f"error <= {rc.get('max_ece', 0.05)}",
-        "When the model says X%, about X% should win (measured on all triggered candidates).",
-        insufficient=cal["n_candidates"] < 300)
-    h = health() if run_mode == "live" else {"problems": []}
-    add("ops", "System healthy", not h["problems"], f"{len(h['problems'])} problem(s)", "no open problems",
-        "; ".join(h["problems"])[:300] or "Jobs on schedule, data fresh.")
-    ready = all(i["status"] == "pass" for i in items)
-    sig = m.get("p_value_mean_net_gt_0") if n else None
-    return clean({"ready": ready, "items": items, "n_trades": n, "p_value": sig,
-                  "reliable": bool(n >= min_n and sig is not None and sig < 0.05),
-                  "message": "All checks green - you may consider real money with small size." if ready else
-                  "Not ready for real money. Keep paper trading; every red/grey item must turn green."})
+    min_n, min_days = rc.get("min_trades", 100), rc.get("min_trading_days", 20)
+    for engine in ("daily_ml", "scalp_heuristic"):
+        cohorts = [c for c in report["cohorts"] if c["engine"] == engine and c["current"]]
+        enough = len(cohorts) == 1 and cohorts[0]["evidence"]["n"] >= min_n
+        evidence = cohorts[0]["evidence"] if len(cohorts) == 1 else {}
+        enough = enough and evidence.get("days", 0) >= min_days
+        add(engine + "_sample", engine + " current-cohort sample", enough,
+            f"{evidence.get('n', 0)} trades / {evidence.get('days', 0)} sessions",
+            f">= {min_n} trades and {min_days} sessions", "No pooling across models, strategies or cost protocols.",
+            insufficient=not enough)
+        low = evidence.get("avg_net_ci95", [None])[0]
+        stress, drawdown = evidence.get("stressed_net"), evidence.get("max_drawdown")
+        positive = low is not None and low > 0 and stress is not None and stress > 0
+        add(engine + "_expectancy", engine + " cost-aware paper evidence", positive,
+            f"CI low Rs {low:.2f}; stressed net Rs {stress:.2f}" if low is not None and stress is not None else "-",
+            "daily-cluster CI low > 0; extra 3 bps/leg net > 0",
+            "Exploratory, not a guarantee: day clustering does not eliminate regime dependence or multiple testing.",
+            insufficient=not enough)
+        add(engine + "_drawdown", engine + " drawdown", drawdown is not None and -drawdown <= rc["max_drawdown_rs"],
+            f"Rs {-drawdown:.0f}" if drawdown is not None else "-", f"<= Rs {rc['max_drawdown_rs']}",
+            "Includes the first loss against a zero starting balance.", insufficient=not enough)
+        if engine == "daily_ml":
+            ece = cohorts[0]["ece"] if len(cohorts) == 1 else None
+            add("calibration", "Current daily ML forward calibration", ece is not None and ece <= rc["max_ece"],
+                f"{ece:.3f}" if ece is not None else "-", f"ECE <= {rc['max_ece']}",
+                "Frozen predictions on this cohort only; historical candidates and heuristic 55% excluded.",
+                insufficient=not enough)
+    h = health() if run_mode == "live" else {"problems": ["Replay is not forward evidence"]}
+    add("ops", "System healthy with no unresolved backlog", not h["problems"], len(h["problems"]), "no open problems",
+        "; ".join(h["problems"])[:300] or "No reported operational problems.")
+    paper_evidence = all(i["status"] == "pass" for i in items)
+    add("execution", "Executable-fill validation", False, "unvalidated", "observed execution evidence",
+        report["limitations"])
+    return clean({"ready": False, "reliable": False, "paper_evidence_sufficient": paper_evidence,
+                  "items": items, "n_trades": report["eligible_trades"], "p_value": None, "forward": report,
+                  "message": "Paper research only. Forward cohort evidence is separate from executable profitability; "
+                             "real execution remains disabled."})
 
 
 def dumps(o) -> str:

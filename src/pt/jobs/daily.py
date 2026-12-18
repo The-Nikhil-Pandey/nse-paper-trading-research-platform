@@ -26,9 +26,9 @@ from pt.db.engine import session_scope
 from pt.db.models import PaperTrade, Suggestion
 from pt.evaluation.mistakes import log_mistakes
 from pt.jobs.replay import MarketData
-from pt.jobs.runner import run_job
+from pt.jobs.runner import job_lock, run_job
 from pt.labeling.resolve import bars_from_df
-from pt.paper.broker import label_candidates, update_trades
+from pt.paper.broker import label_candidates, pending_counts, update_trades
 
 log = logging.getLogger(__name__)
 LIVE = "live"
@@ -61,7 +61,7 @@ def premarket(day: date | None = None, retrain: bool = True) -> dict:
         if failed:
             send("data download failures", ", ".join(failed), "warning")
         caught_up = resolve_pending(day)
-        out = {"ingest_failed": failed, "caught_up_days": caught_up}
+        out = {"ingest_failed": failed, "caught_up_days": caught_up["completed"], "recovery": caught_up}
         if retrain:
             from pt.model.lifecycle import retrain_and_gate
             r = retrain_and_gate(day)
@@ -72,25 +72,45 @@ def premarket(day: date | None = None, retrain: bool = True) -> dict:
     return run_job("premarket", day, body)
 
 
-def resolve_pending(today: date) -> list[str]:
+def resolve_pending(today: date) -> dict:
     """Final-resolve any past live day whose trades/candidates are not finished (e.g. a missed postmarket)."""
+    with job_lock("recovery", LIVE):
+        return _resolve_pending(today)
+
+
+def _resolve_pending(today: date) -> dict:
     from pt.db.models import CandidateOutcome, DailyCandidate
     with session_scope() as s:
-        days = {r[0] for r in s.execute(select(PaperTrade.trade_date).where(
-            PaperTrade.run_mode == LIVE, PaperTrade.final.is_(False), PaperTrade.trade_date < today))}
-        days |= {r[0] for r in s.execute(
-            select(DailyCandidate.trade_date).outerjoin(CandidateOutcome,
-                                                        CandidateOutcome.candidate_id == DailyCandidate.id)
-            .where(DailyCandidate.run_mode == LIVE, DailyCandidate.trade_date < today, CandidateOutcome.id.is_(None)))}
+        trades = select(PaperTrade.trade_date, PaperTrade.symbol).where(
+            PaperTrade.run_mode == LIVE, PaperTrade.final.is_(False), PaperTrade.trade_date < today)
+        candidates = select(DailyCandidate.trade_date, DailyCandidate.symbol).outerjoin(
+            CandidateOutcome, CandidateOutcome.candidate_id == DailyCandidate.id).where(
+            DailyCandidate.run_mode == LIVE, DailyCandidate.trade_date < today, CandidateOutcome.id.is_(None))
+        pending = s.execute(trades.union(candidates)).all()
+    days = sorted({r[0] for r in pending})
+    result = {"completed": [], "progress": [], "pending": [], "errors": {}, "backlog_days": len(days)}
     if not days:
-        return []
-    md = MarketData.load(_trade_symbols())
-    done = []
-    for d in sorted(days):
-        r = _finalize_day(d, md)
-        if r["trades_updated"] or r["candidates_labeled"]:
-            done.append(str(d))
-    return done
+        return result
+    path = snapshot_path("recovery")
+    state = read_snapshot(path)
+    cursor = int(state.get("cursor", 0)) % len(days)
+    limit = max(1, int(get_settings().paper.get("pending_recovery_days_per_run", 20)))
+    selected = (days[cursor:] + days[:cursor])[:limit]
+    symbols = sorted({r[1] for r in pending if r[0] in selected})
+    md = MarketData.load(symbols, allow_missing=True)
+    for day in selected:
+        try:
+            recovered = _finalize_day(day, md)
+            bucket = "pending" if recovered.get("incomplete") else "completed"
+            result[bucket].append(str(day))
+            if recovered["trades_updated"] or recovered["candidates_labeled"]:
+                result["progress"].append(str(day))
+        except Exception as exc:
+            log.exception("recovery failed for %s", day)
+            result["errors"][str(day)] = type(exc).__name__
+    from pt.data.live import write_snapshot
+    write_snapshot(path, {"cursor": (cursor + len(selected)) % len(days)})
+    return result
 
 
 # ---------------------------------------------------------------- open
@@ -253,15 +273,26 @@ def _statuses(day: date) -> dict:
 
 # ---------------------------------------------------------------- postmarket
 def _finalize_day(day: date, md: MarketData | None = None, run_mode: str = LIVE) -> dict:
+    with job_lock(f"resolve-{day.isoformat()}", run_mode):
+        return _resolve_day(day, md, run_mode)
+
+
+def _resolve_day(day: date, md: MarketData | None = None, run_mode: str = LIVE) -> dict:
     cal, calc = get_calendar(), get_cost_calculator()
-    md = md or MarketData.load(_trade_symbols())
-    if any(day not in md.daily[s].index for s in md.symbols):
-        log.warning("finalize %s: daily bars missing for some symbols; will retry later", day)
-        return {"trades_updated": 0, "candidates_labeled": 0, "mistakes": 0, "incomplete": True}
-    tr = update_trades(day, run_mode, md.get_bars, cal, calc, final=True)
-    n = label_candidates(day, run_mode, md.get_bars, cal, calc)
+    md = md or MarketData.load(_trade_symbols(), allow_missing=True)
+
+    def get_bars(symbol, trade_day):
+        if run_mode != LIVE:
+            return md.get_bars(symbol, trade_day)
+        frame = getattr(md, "m5", {}).get(symbol, {}).get(trade_day)
+        return (bars_from_df(frame, "5m", cal.session_close(trade_day)), "5m") if frame is not None else ([], "5m")
+
+    tr = update_trades(day, run_mode, get_bars, cal, calc, final=True)
+    n = label_candidates(day, run_mode, get_bars, cal, calc)
     m = log_mistakes(day, run_mode)
-    return {"trades_updated": len(tr), "candidates_labeled": n, "mistakes": m, "trades": tr}
+    pending = pending_counts(day) if run_mode == LIVE else {"pending_trades": 0, "pending_candidates": 0}
+    return {"trades_updated": sum(not r.get("data_pending", False) for r in tr), "trades_observed": len(tr),
+            "candidates_labeled": n, "mistakes": m, "trades": tr, **pending, "incomplete": any(pending.values())}
 
 
 def postmarket(day: date | None = None) -> dict:
@@ -273,8 +304,13 @@ def postmarket(day: date | None = None) -> dict:
         results = run_ingestion()
         failed = [f"{r.symbol}/{r.interval}" for r in results if r.status == "failed"]
         r = _finalize_day(day)
+        recovery = resolve_pending(day)
         if r.get("incomplete"):
-            raise RuntimeError(f"today's bars not available yet for {day}; systemd will retry")
+            reason = (f"outcomes pending for {day}: {r['pending_trades']} trades, "
+                      f"{r['pending_candidates']} candidates; premarket/postmarket recovery will retry")
+            send("paper outcomes awaiting data", reason, "warning")
+            return {**{k: v for k, v in r.items() if k != "trades"}, "_status": "failed", "reason": reason,
+                    "recovery": recovery, "ingest_failed": failed}
         with session_scope() as s:
             rows = s.execute(select(PaperTrade, Suggestion).join(Suggestion, PaperTrade.suggestion_id == Suggestion.id)
                              .where(PaperTrade.run_mode == LIVE, PaperTrade.trade_date == day)).all()
@@ -282,5 +318,6 @@ def postmarket(day: date | None = None) -> dict:
         total = sum((pt.net or 0) for pt, _ in rows)
         send(f"day summary {day}", ("\n".join(lines) or "no paper trades today") + f"\nTotal net Rs {total:.0f}"
              + (f"\nData failures: {failed}" if failed else ""), "info")
-        return {**{k: v for k, v in r.items() if k != "trades"}, "ingest_failed": failed, "total_net": total}
+        return {**{k: v for k, v in r.items() if k != "trades"}, "ingest_failed": failed,
+                "total_net": total, "recovery": recovery}
     return run_job("postmarket", day, body)

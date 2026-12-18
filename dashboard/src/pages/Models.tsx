@@ -11,11 +11,11 @@ export default function Models() {
   if (error) return <ErrorBox error={error} />;
   return (
     <>
-      <PageHeader title="Learning history" subtitle="A new model is trained every trading morning. It replaces the current one only if it passes the validation gate." />
+      <PageHeader title="Learning history" subtitle="Daily research refits are promoted only after comparable unseen-window, cost and uncertainty checks. A new refit still needs forward paper evidence." />
       <Card>
         {data!.length ? (
           <div className="overflow-x-auto"><table className="table-x">
-            <thead><tr><th>Version</th><th>Created</th><th>Status</th><th>Training data</th><th>Trades</th><th>Val AUC</th><th>Val Brier</th><th>Baseline</th><th>Reason</th></tr></thead>
+            <thead><tr><th>Version</th><th>Created</th><th>Status</th><th>Training data</th><th>Training rows</th><th>Val AUC</th><th>Val Brier</th><th>Baseline</th><th>ECE</th><th>Comparison</th><th>Policy proxy net / stressed</th><th>Reason</th></tr></thead>
             <tbody>{data!.map((m) => {
               const v = m.metrics?.validation ?? m.metrics?.dev_walk_forward ?? {};
               return (
@@ -28,13 +28,16 @@ export default function Models() {
                   <td className="num">{num(v.auc, 3)}</td>
                   <td className="num">{num(v.brier, 4)}</td>
                   <td className="num text-slate-400">{num(v.brier_baseline, 4)}</td>
+                  <td className="num">{num(v.ece, 3)}</td>
+                  <td className="max-w-xs whitespace-normal text-xs">{v.incumbent_comparison?.comparable ? `Same window: ${v.window_from} → ${v.window_to}` : v.incumbent_comparison?.reason ?? "Legacy / not comparable"}</td>
+                  <td className="num text-xs">{num(v.policy?.total_net)} / {num(v.policy?.stressed_net)}<div className="text-slate-400">{v.policy?.n ?? 0} selections / {v.policy?.days ?? 0} days</div></td>
                   <td className="max-w-md whitespace-normal text-xs text-slate-500">{m.status_reason}</td>
                 </tr>);
             })}</tbody>
           </table></div>
         ) : <Empty icon={<BrainCircuit className="h-5 w-5" />} title="No model versions yet" />}
       </Card>
-      <p className="mt-4 text-xs text-slate-500">Gate: challenger must beat the base-rate Brier score on the last 40 unseen trading days, must not be worse than the promoted model by more than 0.01, needs ≥ 100 validation trades, and its training set must not shrink by more than 10%. Lower Brier is better.</p>
+      <p className="mt-4 text-xs text-slate-500">Research gate: chronological validation skill and calibration; incumbent comparison only on the same window unseen at training and promotion; positive cost-aware proxy under daily-cluster uncertainty and extra execution drag; drawdown and sample gates. Missing comparable evidence defers promotion, not paper trading. Triggered-candidate proxy results are not executable portfolio returns. The final full-data refit has not itself been tested on that window.</p>
     </>
   );
 }

@@ -16,6 +16,7 @@ from pt.calendar.trading import IST, UTC
 from pt.config import get_settings
 from pt.db.engine import session_scope
 from pt.db.models import DailyCandidate, PaperTrade, Suggestion, TradeEvent
+from pt.evaluation.forward import execution_protocol
 
 
 def _vwap(b: pd.DataFrame) -> pd.Series:
@@ -126,7 +127,8 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
                     entry_level="LIVE", entry=sig["entry"], target=sig["target"], stop=sig["stop"],
                     atr=atr, open=op, qty=qty, rr=rr,
                     features={"source": "scalp-live", "bars": len(bars), "feed": bars.attrs.get("feed"),
-                              "probability_basis": "assumed_heuristic", "fill_model": "strict-bars-v2"},
+                              "probability_basis": "assumed_heuristic", "fill_model": "strict-bars-v2",
+                              "execution_protocol": execution_protocol()},
                     model_version="scalp-live-v1", p=0.55, ev_net=ev["net_expected"])).inserted_primary_key[0]
                 sid = s.execute(insert(Suggestion).values(
                     run_mode="live", trade_date=day, symbol=sym, candidate_id=cid, side=sig["side"],

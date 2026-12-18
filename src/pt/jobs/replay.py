@@ -42,13 +42,22 @@ class MarketData:
     ctx: pd.DataFrame | None = None
 
     @classmethod
-    def load(cls, symbols: list[str]) -> MarketData:
+    def load(cls, symbols: list[str], allow_missing: bool = False) -> MarketData:
         md = cls(get_calendar(), symbols)
         for s in symbols:
             d1, m5, m60 = load_bars(s, "1d"), load_bars(s, "5m"), load_bars(s, "60m")
-            md.daily[s] = build_daily(d1, {"5m": m5, "60m": m60}, md.cal)
             md.m5[s], md.m60[s] = _group_by_day(m5), _group_by_day(m60)
-        md.ctx = load_context_eod()
+            if allow_missing and d1.empty:
+                md.daily[s] = pd.DataFrame()
+                continue
+            try:
+                md.daily[s] = build_daily(d1, {"5m": m5, "60m": m60}, md.cal)
+            except (KeyError, ValueError):
+                if not allow_missing:
+                    raise
+                log.warning("daily history unavailable for recovery symbol %s", s)
+                md.daily[s] = pd.DataFrame()
+        md.ctx = None if allow_missing else load_context_eod()
         return md
 
     def open_for(self, sym: str, day: date) -> float | None:

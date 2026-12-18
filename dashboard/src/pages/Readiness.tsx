@@ -17,7 +17,7 @@ export default function Readiness() {
   const passed = r.items.filter((i: any) => i.status === "pass").length;
   return (
     <>
-      <PageHeader title="Go-live readiness" subtitle="Real money is only worth considering when every item is green. Real execution is not built in this phase." />
+      <PageHeader title="Forward paper evidence" subtitle="Current model/rule and config cohorts only. Replay, legacy fills, incomplete days and unverified timing are excluded. No real-order execution." />
       <div className={clsx("glass relative mb-6 overflow-hidden p-6", r.ready ? "ring-1 ring-emerald-500/40" : "ring-1 ring-rose-500/20")}>
         <div className={clsx("pointer-events-none absolute -right-20 -top-20 h-60 w-60 rounded-full blur-3xl", r.ready ? "bg-emerald-500/20" : "bg-rose-500/10")} />
         <div className="flex flex-wrap items-center gap-5">
@@ -25,7 +25,7 @@ export default function Readiness() {
             {r.ready ? <ShieldCheck className="h-7 w-7" /> : <ShieldAlert className="h-7 w-7" />}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="text-lg font-semibold text-slate-900 dark:text-white">{r.ready ? "Ready to consider real money" : "Not ready"}</div>
+            <div className="text-lg font-semibold text-slate-900 dark:text-white">{r.ready ? "Evidence checks passed" : "Paper-only: not execution-validated"}</div>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{r.message}</p>
           </div>
           <div className="text-right">
@@ -37,10 +37,22 @@ export default function Readiness() {
           <div className="h-full rounded-full bg-gradient-to-r from-violet-500 via-fuchsia-400 to-emerald-400 transition-all" style={{ width: `${(passed / r.items.length) * 100}%` }} />
         </div>
         <div className="mt-4 text-xs text-slate-500">
-          Statistical reliability: {r.reliable ? <b className="text-emerald-500">significant (p &lt; 0.05 with ≥ 100 trades)</b>
-            : <b>not yet significant</b>} · {r.n_trades} resolved trades{r.p_value != null && <> · p-value {num(r.p_value, 3)}</>}
+          Current-cohort paper thresholds: {r.paper_evidence_sufficient ? <b className="text-emerald-500">met; not executable proof</b>
+            : <b>insufficient or failing</b>} · {r.n_trades} qualified historical-cohort trades · {r.forward?.excluded_trades ?? 0} excluded closed trades
         </div>
       </div>
+      <Card className="mb-5">
+        <div className="mb-3 font-medium">Current frozen-version / config cohorts</div>
+        <div className="overflow-x-auto"><table className="table-x">
+          <thead><tr><th>Engine / version</th><th>Trades / sessions</th><th>Net</th><th>Extra 3 bps net</th><th>Daily-cluster CI low / trade</th><th>ECE</th></tr></thead>
+          <tbody>{(r.forward?.cohorts ?? []).filter((c: any) => c.current).map((c: any) => <tr key={`${c.engine}-${c.model_version}-${c.policy_hash}`}>
+            <td className="text-xs">{c.engine}<div>{c.model_version}</div><div className="text-slate-400">{c.policy_hash.slice(0, 12)}</div></td>
+            <td className="num">{c.evidence.n} / {c.evidence.days}</td><td className="num">{num(c.evidence.total_net)}</td>
+            <td className="num">{num(c.evidence.stressed_net)}</td><td className="num">{num(c.evidence.avg_net_ci95?.[0])}</td><td className="num">{num(c.ece, 3)}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <p className="mt-3 text-xs text-slate-500">{r.forward?.basis}. No rows means insufficient qualified evidence. Scalp probability remains heuristic. Daily clustering does not eliminate cross-day dependence or multiple testing; spread and partial fills remain unvalidated.</p>
+      </Card>
       <div className="grid gap-3">
         {r.items.map((i: any) => (
           <Card key={i.key} className="!p-4">

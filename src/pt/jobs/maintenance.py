@@ -17,8 +17,9 @@ from pt.calendar.trading import IST, get_calendar
 from pt.config import ROOT, get_secrets, get_settings
 from pt.data.live import bar_problem, completed_bars, quote_problem, read_snapshot, snapshot_path
 from pt.db.engine import session_scope
-from pt.db.models import JobRun, PaperTrade, PriceBarRaw
+from pt.db.models import JobRun, PriceBarRaw
 from pt.jobs.runner import run_job
+from pt.paper.broker import pending_counts
 
 log = logging.getLogger(__name__)
 
@@ -92,11 +93,10 @@ def health_report(now: datetime | None = None) -> dict:
         since = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
         failed = s.execute(select(JobRun).where(JobRun.status == "failed", JobRun.started_at >= since)).scalars().all()
         problems += [f"failed job in last 24h: {j.idempotency_key}" for j in failed]
-        pending = s.execute(select(func.count()).select_from(PaperTrade).where(
-            PaperTrade.run_mode == "live", PaperTrade.final.is_(False),
-            PaperTrade.trade_date <= last_session)).scalar() or 0
-        if pending:
-            problems.append(f"{pending} paper trades from completed sessions remain unresolved; data/recovery needed")
+    backlog = pending_counts(last_session + timedelta(days=1), before=True)
+    if any(backlog.values()):
+        problems.append(f"completed-session outcomes pending: {backlog['pending_trades']} trades, "
+                        f"{backlog['pending_candidates']} candidates; awaiting data/recovery")
     quotes = read_snapshot(snapshot_path("quotes"))
     feed = {s.code: quote_problem(quotes, s.code, now) for s in cfg.symbols}
     if cfg.paper.get("require_live_quotes", False) and cal.market_status(now) == "open":

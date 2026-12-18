@@ -113,12 +113,18 @@ model:
   readiness:
     min_calendar_days: 14          # at least 2 weeks of paper results
     min_trades: 100                # minimum sample before any "reliable" message
+    min_trading_days: 20
     max_drawdown_rs: 10000
     max_ece: 0.05                  # calibration error on triggered candidates
   trigger_bucket_minutes: 60       # entry time is bucketed (training labels mostly come from 60m bars)
   promotion:
     validation_days: 40            # last N trading days held out to validate each day's challenger
     max_brier_degradation: 0.01    # worse than the promoted model's validation Brier by more -> flagged
+    min_policy_trades: 30
+    min_policy_days: 20
+    extra_drag_bps: 3
+    max_ece: 0.05
+    max_policy_drawdown_rs: 10000
 
 costs:
   calculator: config               # config | angelone (Phase 6)
@@ -126,3 +132,4 @@ costs:
 
 paper:
   live_status_poll_minutes: 5
+  pending_recovery_days_per_run: 20

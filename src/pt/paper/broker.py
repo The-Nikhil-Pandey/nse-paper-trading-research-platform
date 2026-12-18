@@ -8,15 +8,16 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
-from math import ceil
+from math import ceil, isfinite
 
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select
 
 from pt.calendar.trading import IST, UTC, TradingCalendar
 from pt.config import get_settings
 from pt.costs.base import CostCalculator
 from pt.db.engine import session_scope
 from pt.db.models import CandidateOutcome, DailyCandidate, PaperTrade, Suggestion, TradeEvent
+from pt.evaluation.forward import execution_protocol
 from pt.labeling.resolve import Bar, simulate
 from pt.model.dataset import label_row
 from pt.paper.pnl import entry_fill_price, trade_pnl
@@ -40,7 +41,9 @@ def _live_prefix(bars: list[Bar], valid_from: datetime, square_off: datetime, se
     for bar in sorted(bars, key=lambda b: b.start):
         if bar.start < cursor and not usable:
             continue
-        if bar.start != cursor or bar.end > square_off:
+        if (bar.start != cursor or bar.end > square_off or bar.end - bar.start != timedelta(minutes=5)
+                or not all(isfinite(x) and x > 0 for x in (bar.o, bar.h, bar.l, bar.c))
+                or bar.h < max(bar.o, bar.l, bar.c) or bar.l > min(bar.o, bar.h, bar.c)):
             break
         usable.append(bar)
         cursor = bar.end
@@ -93,7 +96,13 @@ def update_trades(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCal
                               out.exit_reason, pt.qty, strat["slippage_bps"])
                 pt.entry_price, pt.exit_price = p.entry_fill, p.exit_fill
                 pt.gross, pt.costs, pt.net, pt.cost_breakdown = p.gross, p.costs.total, p.net, p.costs.to_dict()
+                features = s.execute(select(DailyCandidate.features).where(
+                    DailyCandidate.id == sg.candidate_id)).scalar_one_or_none() if hasattr(sg, "candidate_id") else {}
+                frozen_protocol = features.get("execution_protocol") if isinstance(features, dict) else None
+                current_protocol = execution_protocol()
                 pt.cost_breakdown["execution"] = {
+                    "protocol": frozen_protocol, "protocol_verified": (frozen_protocol == current_protocol
+                        and getattr(calc, "version", None) == current_protocol["cost_version"]),
                     "fill_model": "strict-bars-v2" if run_mode == "live" else "legacy-bars",
                     "cost_version": getattr(calc, "version", None), "segment": strat["segment"],
                     "raw_entry": out.entry_price, "raw_exit": out.exit_price, "raw_gross": p.raw_gross,
@@ -120,6 +129,18 @@ def _event(s, pid: int, event: str, ts: datetime | None, price: float | None, de
                                                               price=price, details=details))
 
 
+def pending_counts(day: date, before: bool = False) -> dict:
+    with session_scope() as s:
+        trades = s.execute(select(func.count()).select_from(PaperTrade).where(
+            PaperTrade.run_mode == "live", PaperTrade.final.is_(False),
+            PaperTrade.trade_date < day if before else PaperTrade.trade_date == day)).scalar() or 0
+        candidates = s.execute(select(func.count()).select_from(DailyCandidate).outerjoin(
+            CandidateOutcome, CandidateOutcome.candidate_id == DailyCandidate.id).where(
+            DailyCandidate.run_mode == "live", CandidateOutcome.id.is_(None),
+            DailyCandidate.trade_date < day if before else DailyCandidate.trade_date == day)).scalar() or 0
+    return {"pending_trades": trades, "pending_candidates": candidates}
+
+
 def label_candidates(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCalendar, calc: CostCalculator) -> int:
     """After the close: label EVERY candidate of the day (not only suggested ones) for future training."""
     strat = get_settings().strategy
@@ -129,15 +150,26 @@ def label_candidates(day: date, run_mode: str, get_bars: BarGetter, cal: Trading
                                                            CandidateOutcome.candidate_id == DailyCandidate.id)
                           .where(DailyCandidate.trade_date == day, DailyCandidate.run_mode == run_mode,
                                  CandidateOutcome.id.is_(None))).scalars().all()
-        rows = []
+        rows, cached = [], {}
+        sq_txt = get_settings().market.square_off
+        square_off = cal.session_close(day).replace(hour=int(sq_txt[:2]), minute=int(sq_txt[3:]))
         for c in cands:
-            bars, src = get_bars(c.symbol, day)
+            if c.symbol not in cached:
+                bars, src = get_bars(c.symbol, day)
+                if run_mode == "live":
+                    bars = (_live_prefix(bars, cal.session_open(day), square_off, cal.session_open(day))
+                            if src == "5m" else [])
+                    if not bars or bars[-1].end < square_off:
+                        bars = []
+                cached[c.symbol] = bars, src
+            bars, src = cached[c.symbol]
+            if run_mode == "live" and not bars:
+                continue
             if c.model_version == "scalp-live-v1":
                 sg = s.execute(select(Suggestion).where(Suggestion.candidate_id == c.id)).scalar_one()
-                sq_txt = get_settings().market.square_off
-                square_off = cal.session_close(day).replace(hour=int(sq_txt[:2]), minute=int(sq_txt[3:]))
-                vf = max(_ist(sg.valid_from), _ist(getattr(sg, "frozen_at", sg.valid_from)))
+                vf = _ist(sg.valid_from)
                 if run_mode == "live":
+                    vf = max(vf, _ist(getattr(sg, "frozen_at", sg.valid_from)))
                     bars = _live_prefix(bars, vf, square_off, cal.session_open(day))
                     if not bars:
                         continue
