@@ -105,7 +105,10 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
                 break
             if (sym, sig["setup"]) in done:
                 continue
-            qty = max(1, int(notional // sig["entry"]))
+            from pt.paper.pnl import quantity_for
+            qty = quantity_for(notional, sig["entry"])
+            if qty == 0:
+                continue
             risk, reward = abs(sig["entry"] - sig["stop"]), abs(sig["target"] - sig["entry"])
             rr = reward / risk if risk else 0
             if rr < 0.3:
@@ -114,18 +117,22 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
             strat = get_settings().strategy
             ev = expected_net(calc, strat["segment"], sig["side"], "limit", sig["entry"], sig["target"],
                               sig["stop"], qty, 0.55, strat["slippage_bps"])
+            if ev["net_expected"] < max(0, strat["min_net_expected_profit"]) or ev["net_win"] <= 0:
+                continue
             with session_scope() as s:
                 cid = s.execute(insert(DailyCandidate).values(
                     run_mode="live", trade_date=day, symbol=sym, pivot_method="live",
                     setup=sig["setup"], base_setup=sig["setup"], side=sig["side"], kind="limit",
                     entry_level="LIVE", entry=sig["entry"], target=sig["target"], stop=sig["stop"],
                     atr=atr, open=op, qty=qty, rr=rr,
-                    features={"source": "scalp-live", "bars": len(bars), "feed": bars.attrs.get("feed")},
+                    features={"source": "scalp-live", "bars": len(bars), "feed": bars.attrs.get("feed"),
+                              "probability_basis": "assumed_heuristic", "fill_model": "strict-bars-v2"},
                     model_version="scalp-live-v1", p=0.55, ev_net=ev["net_expected"])).inserted_primary_key[0]
                 sid = s.execute(insert(Suggestion).values(
                     run_mode="live", trade_date=day, symbol=sym, candidate_id=cid, side=sig["side"],
                     setup=sig["setup"], pivot_method="live", entry_level="LIVE", entry=sig["entry"],
-                    entry_rule=f"{sig['side'].upper()} LIMIT @ {sig['entry']:.2f}; next eligible 5m bar touch only",
+                    entry_rule=(f"{sig['side'].upper()} LIMIT @ {sig['entry']:.2f}; "
+                                "next eligible 5m bar trade-through only"),
                     target=sig["target"], stop=sig["stop"], rr=rr, qty=qty,
                     gross_expected=ev["gross_expected"], costs_expected=ev["costs_expected"],
                     net_expected=ev["net_expected"],

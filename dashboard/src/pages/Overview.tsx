@@ -63,9 +63,9 @@ export default function Overview() {
       </div>
 
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
-        <Stat label="Avg confidence today" icon={<Percent className="h-4 w-4" />}
+        <Stat label="Avg ML probability today" icon={<Percent className="h-4 w-4" />}
           value={d.today?.avg_confidence != null ? pct(d.today.avg_confidence) : "—"}
-          sub="model probability of today's suggestions"
+          sub="Daily ML only; heuristic scalp p excluded"
           hint="Average calibrated probability the model assigned to today's suggestions." />
         <Stat label="Model" icon={<BrainCircuit className="h-4 w-4" />} value={d.model?.val_auc ? `AUC ${num(d.model.val_auc)}` : "—"}
           sub={d.model ? `trained to ${dateFmt(d.model.train_to)}` : "no promoted model"}

@@ -58,9 +58,11 @@ def _mirror(bars: list[Bar]) -> list[Bar]:
 
 
 def simulate(bars: list[Bar], side: str, kind: str, entry: float, target: float, stop: float,
-             entry_start: datetime, entry_cutoff: datetime, square_off: datetime) -> Outcome:
+             entry_start: datetime, entry_cutoff: datetime, square_off: datetime,
+             strict_limits: bool = False) -> Outcome:
     if side == "sell":
-        out = simulate(_mirror(bars), "buy", kind, -entry, -target, -stop, entry_start, entry_cutoff, square_off)
+        out = simulate(_mirror(bars), "buy", kind, -entry, -target, -stop, entry_start, entry_cutoff, square_off,
+                       strict_limits=strict_limits)
         for f in ("entry_price", "exit_price"):
             v = getattr(out, f)
             if v is not None:
@@ -73,20 +75,25 @@ def simulate(bars: list[Bar], side: str, kind: str, entry: float, target: float,
     for b in bars:
         if b.start >= square_off:
             break
+        if strict_limits and (b.start < entry_start or b.end > square_off):
+            continue
         last_bar = b
         if not pos_open:
+            if strict_limits and b.end > entry_cutoff:
+                continue
             if b.end <= entry_start or b.start >= entry_cutoff:
                 continue
             if kind == "limit":
-                if b.l > E:
+                if b.l > E or (strict_limits and b.l == E):
                     continue
-                fill, from_side = min(E, b.o), b.o > E
+                fill = E if strict_limits else min(E, b.o)
+                from_side = b.o >= E if strict_limits else b.o > E
             else:
                 if b.h < E:
                     continue
                 fill, from_side = max(E, b.o), b.o < E
             pos_open, entry_ts = True, b.start
-            hit_t, hit_s = b.h >= T, b.l <= S
+            hit_t, hit_s = (b.h > T if strict_limits else b.h >= T), b.l <= S
             if not from_side:                       # entered at the bar open (gap through entry)
                 if b.o <= S:
                     return Outcome(True, "stop", entry_ts, fill, b.start, b.o, False, note="gap_below_stop")
@@ -100,7 +107,7 @@ def simulate(bars: list[Bar], side: str, kind: str, entry: float, target: float,
             if kind == "limit":
                 if hit_s:
                     return Outcome(True, "stop", entry_ts, fill, b.start, S)
-                if b.c >= T:
+                if b.c > T or (not strict_limits and b.c == T):
                     return Outcome(True, "target", entry_ts, fill, b.start, T)
                 target_unknown = target_unknown or hit_t
             else:
@@ -115,9 +122,10 @@ def simulate(bars: list[Bar], side: str, kind: str, entry: float, target: float,
         # position open: later bars
         if b.o <= S:
             return Outcome(True, "stop", entry_ts, fill, b.start, b.o, note="gap_through_stop")
-        if b.o >= T:
-            return Outcome(True, "target", entry_ts, fill, b.start, b.o, note="gap_through_target")
-        hit_t, hit_s = b.h >= T, b.l <= S
+        if b.o > T or (not strict_limits and b.o == T):
+            return Outcome(True, "target", entry_ts, fill, b.start, T if strict_limits else b.o,
+                           note="gap_through_target")
+        hit_t, hit_s = (b.h > T if strict_limits else b.h >= T), b.l <= S
         if hit_t and hit_s:
             return Outcome(True, "stop", entry_ts, fill, b.start, S, True, note="bar_both")
         if hit_s:

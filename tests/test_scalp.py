@@ -1,5 +1,5 @@
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -64,7 +64,7 @@ def test_scalp_broker_lifecycle(monkeypatch, cal, side, outcome):
                          valid_from=utc(at(11, 5)), valid_until=utc(at(14, 30)), frozen_at=utc(at(11, 2)))
     pt = SimpleNamespace(id=1, qty=100, net=None, final=False)
     if outcome == "target_hit":
-        bar = Bar(at(11, 5), at(11, 10), 1000, 1011, 999, 1010)
+        bar = Bar(at(11, 5), at(11, 10), 1000, 1011, 999, 1010.5)
     elif outcome == "stop_hit":
         bar = Bar(at(11, 5), at(11, 10), 1000, 1001, 994, 995)
     elif outcome == "expired":
@@ -73,6 +73,12 @@ def test_scalp_broker_lifecycle(monkeypatch, cal, side, outcome):
         bar = Bar(at(11, 5), at(11, 10), 1000, 1002, 999, 1001)
     if side == "sell":
         bar = Bar(bar.start, bar.end, 2000 - bar.o, 2000 - bar.l, 2000 - bar.h, 2000 - bar.c)
+    day_bars = [bar]
+    if outcome in ("time_exit", "expired"):
+        cursor = bar.end
+        while cursor < at(15, 15):
+            day_bars.append(Bar(cursor, cursor + timedelta(minutes=5), bar.o, bar.h, bar.l, bar.c))
+            cursor += timedelta(minutes=5)
     session = MagicMock()
     session.execute.return_value.all.return_value = [(pt, sg)]
 
@@ -82,7 +88,7 @@ def test_scalp_broker_lifecycle(monkeypatch, cal, side, outcome):
 
     monkeypatch.setattr(broker, "session_scope", scope)
     final = outcome != "entered"
-    result = broker.update_trades(day, "live", lambda *args: ([bar], "5m"), cal,
+    result = broker.update_trades(day, "live", lambda *args: (day_bars, "5m"), cal,
                                   ConfigCostCalculator(load_yaml("costs.yaml")), final=final,
                                   now=at(16, 5) if final else at(11, 10))
     assert result[0]["status"] == outcome
@@ -90,6 +96,8 @@ def test_scalp_broker_lifecycle(monkeypatch, cal, side, outcome):
     if outcome not in ("expired", "entered"):
         assert pt.costs > 0
         assert pt.net == pytest.approx(pt.gross - pt.costs)
+        assert pt.gross == pytest.approx(direction * (pt.exit_price - pt.entry_price) * pt.qty)
+        assert pt.cost_breakdown["execution"]["fill_model"] == "strict-bars-v2"
 
 
 @pytest.mark.parametrize("hour,minute,triggered", [(10, 0, False), (11, 5, True)])
@@ -112,7 +120,9 @@ def test_scalp_labels_use_suggestion_window(monkeypatch, cal, hour, minute, trig
 
     monkeypatch.setattr(broker, "session_scope", scope)
     assert broker.label_candidates(day, "live", lambda *args: (bars, "5m"), cal,
-                                    ConfigCostCalculator(load_yaml("costs.yaml"))) == 1
+                                    ConfigCostCalculator(load_yaml("costs.yaml"))) == int(triggered)
+    if not triggered:
+        return
     rows = session.execute.call_args.args[1]
     assert rows[0]["triggered"] is triggered
     assert rows[0]["exit_reason"] == ("target" if triggered else "no_entry")
@@ -142,10 +152,14 @@ def test_broker_rejects_pre_creation_and_straddling_bars(monkeypatch, cal, start
     result = broker.update_trades(day, run_mode, lambda *args: ([bar], "5m"), cal,
                                   ConfigCostCalculator(load_yaml("costs.yaml")), final=True)
     eligible = start_minute >= (30 if run_mode == "live" else 20)
-    assert result[0]["status"] == ("target_hit" if eligible else "expired")
+    if run_mode == "live" and not eligible:
+        assert result == [] and not pt.final
+    else:
+        assert result[0]["status"] == ("target_hit" if eligible else "expired")
 
 
-def test_missing_live_data_does_not_expire_waiting_trade(monkeypatch, cal):
+@pytest.mark.parametrize("final", [False, True])
+def test_missing_live_data_does_not_expire_waiting_trade(monkeypatch, cal, final):
     pt = SimpleNamespace(id=1, status="waiting", final=False)
     sg = SimpleNamespace(symbol="INFY")
     session = MagicMock()
@@ -157,6 +171,27 @@ def test_missing_live_data_does_not_expire_waiting_trade(monkeypatch, cal):
 
     monkeypatch.setattr(broker, "session_scope", scope)
     result = broker.update_trades(date(2026, 12, 18), "live", lambda *args: ([], "5m"), cal,
-                                  ConfigCostCalculator(load_yaml("costs.yaml")), final=False,
+                                  ConfigCostCalculator(load_yaml("costs.yaml")), final=final,
                                   now=datetime(2026, 12, 18, 15, 15, tzinfo=IST))
     assert result == [] and pt.status == "waiting" and not pt.final
+
+
+@pytest.mark.parametrize("notional,target", [(500, 1010), (100000, 1001.6)])
+def test_scalp_rejects_unaffordable_or_negative_net_ev(monkeypatch, notional, target):
+    session = MagicMock()
+    session.execute.return_value.scalars.return_value.all.return_value = []
+    session.execute.return_value.__iter__.return_value = iter([])
+
+    @contextmanager
+    def scope():
+        yield session
+
+    signal = {"side": "buy", "entry": 1000, "target": target, "stop": 995,
+              "setup": "scalp_momentum", "reason": "test"}
+    monkeypatch.setattr(scalp, "session_scope", scope)
+    monkeypatch.setattr(scalp, "signals_for", lambda *args: [signal])
+    result = scalp.take_scalps(date(2026, 12, 18), datetime(2026, 12, 18, 11, 2, tzinfo=IST),
+                               {"INFY": pd.DataFrame()}, {"INFY": 20}, {"INFY": 1000},
+                               ConfigCostCalculator(load_yaml("costs.yaml")), notional, 4, "14:30")
+    assert result == []
+    assert session.execute.call_count == 2

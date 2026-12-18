@@ -5,6 +5,8 @@ and per-contract-note aggregation. Effect is a few paise to ~1 rupee per trade.
 """
 from __future__ import annotations
 
+import math
+
 from pt.costs.base import CostBreakdown, CostCalculator
 
 
@@ -23,8 +25,8 @@ class ConfigCostCalculator(CostCalculator):
     def order_costs(self, segment: str, side: str, price: float, qty: int) -> CostBreakdown:
         if side not in ("buy", "sell"):
             raise ValueError(f"side must be buy/sell, got {side!r}")
-        if price <= 0 or qty <= 0:
-            raise ValueError("price and qty must be positive")
+        if not all(math.isfinite(x) and x > 0 for x in (price, qty)) or qty != int(qty):
+            raise ValueError("price must be finite/positive and qty a positive integer")
         seg = self.segments[segment]
         turnover = price * qty
 

@@ -16,6 +16,7 @@ export default function Accuracy() {
   return (
     <>
       <PageHeader title="Accuracy & calibration" subtitle="When the model says 70%, about 70% of those trades should win. Every number shows how many trades are behind it." />
+      <div className="glass mb-4 p-4 text-sm text-slate-500">Daily ML only. Excludes {d.heuristic_candidates_excluded ?? 0} heuristic candidates and {d.heuristic_trades_excluded ?? 0} scalp trades: their assumed 55% is not a calibrated prediction.</div>
       <div className="grid gap-4 sm:grid-cols-3">
         <Stat label="Triggered candidates" value={d.n_candidates} hint="Every candidate setup that triggered, suggested or not. Calibration needs many samples, so it is measured on all of them." />
         <Stat label="Filled suggestions" value={d.n_trades} />

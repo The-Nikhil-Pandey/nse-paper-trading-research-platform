@@ -1,10 +1,10 @@
-"""Hand-calculated cost examples (rates from config/costs.yaml as of 2026-11-06).
+"""Hand-calculated cost examples (rates from config/costs.yaml as of 2026-12-19).
 
 Example A - equity intraday, BUY 100 @ 1000, SELL 100 @ 1010
-  Buy  (turnover 1,00,000): brokerage min(20, 100)=20 | STT 0 | exch 0.00297%=2.97 | IPFT 0.0001%=0.10
-        SEBI 10/cr=0.10 | stamp 0.003%=3.00 | GST 18% of (20+2.97+0.10+0.10)=4.1706        -> 30.3406
-  Sell (turnover 1,01,000): brokerage 20 | STT 0.025%=25.25 | exch 2.9997 | IPFT 0.101 | SEBI 0.101
-        stamp 0 | GST 18% of (20+2.9997+0.101+0.101)=4.176306                                -> 52.628006
+  Buy  (turnover 1,00,000): brokerage min(20, 100)=20 | STT 0 | exch 3.0699 | IPFT 0.0001
+        SEBI 10/cr=0.10 | stamp 0.003%=3.00 | GST 18% of (20+3.0699+0.0001+0.10)=4.1706  -> 30.3406
+  Sell (turnover 1,01,000): brokerage 20 | STT 0.025%=25.25 | exch 3.100599 | IPFT 0.000101 | SEBI 0.101
+        stamp 0 | GST 18% of (20+3.100599+0.000101+0.101)=4.176306                        -> 52.628006
   Round trip = 82.968606
 """
 import pytest
@@ -42,8 +42,8 @@ def test_brokerage_percentage_and_minimum(calc):
 
 
 def test_example_b_delivery(calc):
-    # BUY 10 @ 1500 delivery: turnover 15,000: brokerage min(20, 15)=15 ; STT 0.1%=15 ; exch 0.4455 ;
-    # IPFT 0.015 ; SEBI 0.015 ; stamp 0.015%=2.25 ; GST 18% of (15+0.4455+0.015+0.015)=2.78559 -> 35.51109
+    # BUY 10 @ 1500 delivery: turnover 15,000: brokerage min(20, 15)=15 ; STT 0.1%=15 ; exch 0.460485 ;
+    # IPFT 0.000015 ; SEBI 0.015 ; stamp 0.015%=2.25 ; GST 18% of (15+0.4605+0.015)=2.78559 -> 35.51109
     b = calc.order_costs("equity_delivery", "buy", 1500, 10)
     assert b.total == pytest.approx(35.51109, abs=1e-6)
     s = calc.order_costs("equity_delivery", "sell", 1500, 10)

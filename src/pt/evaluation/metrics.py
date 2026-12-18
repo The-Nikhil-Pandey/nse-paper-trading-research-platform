@@ -48,7 +48,7 @@ def calibration_table(y: np.ndarray, p: np.ndarray, bins: int = 10) -> pd.DataFr
 
 def max_drawdown(pnl: pd.Series) -> float:
     eq = pnl.cumsum()
-    return float((eq - eq.cummax()).min()) if len(eq) else 0.0
+    return float((eq - eq.cummax().clip(lower=0)).min()) if len(eq) else 0.0
 
 
 def trading_metrics(trades: pd.DataFrame, n_boot: int = 2000, seed: int = 0) -> dict:
@@ -66,6 +66,8 @@ def trading_metrics(trades: pd.DataFrame, n_boot: int = 2000, seed: int = 0) -> 
         "trades": n, "wins": wins, "win_rate": wins / n, "win_rate_ci95": [lo, hi],
         "avg_net": float(net.mean()), "avg_net_ci95": [float(np.percentile(boots, 2.5)),
                                                        float(np.percentile(boots, 97.5))],
+        "total_gross": float(trades["gross"].sum()) if "gross" in trades else float("nan"),
+        "profitable_trades": int((net > 0).sum()), "profitable_rate": float((net > 0).mean()),
         "total_net": float(net.sum()), "avg_win": float(net[net > 0].mean()) if (net > 0).any() else 0.0,
         "avg_loss": float(net[net < 0].mean()) if (net < 0).any() else 0.0,
         "profit_factor": float(pos / neg) if neg > 0 else float("inf"),

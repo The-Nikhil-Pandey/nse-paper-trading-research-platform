@@ -11,7 +11,7 @@ import pandas as pd
 from sqlalchemy import func, select
 
 from pt.calendar.trading import IST, UTC, get_calendar
-from pt.config import get_settings
+from pt.config import get_settings, load_yaml
 from pt.db.engine import session_scope
 from pt.db.models import (
     CandidateOutcome,
@@ -96,6 +96,27 @@ def timing_eligible(df: pd.DataFrame) -> pd.DataFrame:
     return df[df["timing_status"].isin(("timing_eligible", "replay"))]
 
 
+def strategy_engine(version: str | None) -> str:
+    if not isinstance(version, str) or not version:
+        return "unknown"
+    return "scalp_heuristic" if version.startswith("scalp-live-") else "daily_ml"
+
+
+def execution_view(pt, side: str) -> dict:
+    breakdown = getattr(pt, "cost_breakdown", None) or {}
+    execution = breakdown.get("execution", {})
+    legs = breakdown.get("legs", [])
+    entry = legs[0]["price"] if len(legs) == 2 else pt.entry_price
+    exit_price = legs[1]["price"] if len(legs) == 2 else pt.exit_price
+    error = None
+    if all(x is not None for x in (entry, exit_price, pt.net, pt.costs)):
+        error = (1 if side == "buy" else -1) * (exit_price - entry) * pt.qty - pt.costs - pt.net
+    return {"fill_model": execution.get("fill_model", "legacy/unversioned"),
+            "cost_version": execution.get("cost_version"), "slippage_cost": execution.get("slippage_cost"),
+            "accounting_entry_price": entry, "accounting_exit_price": exit_price,
+            "pnl_reconciliation_error": error}
+
+
 @ttl_cache(30)
 def trades_df(run_mode: str = "live") -> pd.DataFrame:
     with session_scope() as s:
@@ -104,12 +125,16 @@ def trades_df(run_mode: str = "live") -> pd.DataFrame:
     return pd.DataFrame([{
         "id": pt.id, "trade_date": pt.trade_date, "symbol": sg.symbol, "side": sg.side, "setup": sg.setup,
         "pivot_method": sg.pivot_method, "entry": sg.entry, "target": sg.target, "stop": sg.stop, "rr": sg.rr,
-        "qty": sg.qty, "probability": sg.probability, "confidence": sg.confidence, "net_expected": sg.net_expected,
+        "qty": pt.qty, "suggested_qty": sg.qty, "probability": sg.probability, "confidence": sg.confidence,
+        "net_expected": sg.net_expected,
         "status": pt.status, "final": pt.final, "entry_price": pt.entry_price, "exit_price": pt.exit_price,
         "entry_time": _ist(pt.entry_ts), "exit_time": _ist(pt.exit_ts), "gross": pt.gross, "costs": pt.costs,
         "net": pt.net, "ambiguous": pt.ambiguous, "resolution": pt.resolution, "reason": sg.reason,
         "valid_from": _ist(sg.valid_from), "valid_until": _ist(sg.valid_until), "model_version": sg.model_version,
-        "frozen_at": _ist(sg.frozen_at),
+        "frozen_at": _ist(sg.frozen_at), "engine": strategy_engine(sg.model_version),
+        "probability_basis": "assumed_heuristic" if strategy_engine(sg.model_version) == "scalp_heuristic"
+                             else "model_prediction",
+        **execution_view(pt, sg.side),
         "timing_status": timing_status(run_mode, pt.entry_ts, sg.frozen_at),
         "win": int(pt.status == "target_hit")} for pt, sg in rows])
 
@@ -139,6 +164,45 @@ def trades_csv(run_mode: str, **filters) -> str:
 
 
 # ------------------------------------------------------------------ performance
+def execution_report(recorded: pd.DataFrame, filled: pd.DataFrame) -> dict:
+    def with_engine(frame):
+        if "engine" in frame:
+            return frame
+        versions = frame.get("model_version", pd.Series(index=frame.index, dtype=object))
+        return frame.assign(engine=versions.map(strategy_engine))
+
+    recorded, filled = with_engine(recorded), with_engine(filled)
+    engines = []
+    for engine in sorted({"daily_ml", "scalp_heuristic"} | set(recorded["engine"])):
+        group, all_rows = filled[filled["engine"] == engine], recorded[recorded["engine"] == engine]
+        engines.append({"engine": engine, "metrics": trading_metrics(group),
+                        "recorded_trades": len(all_rows), "excluded_trades": len(all_rows) - len(group),
+                        "recorded_net": float(all_rows["net"].sum()) if len(all_rows) else 0})
+    cohorts = []
+    if len(filled):
+        models = filled.get("fill_model", pd.Series("legacy/unversioned", index=filled.index))
+        resolution = filled.get("resolution", pd.Series("unknown", index=filled.index))
+        cohorts = filled.assign(fill_model=models, resolution=resolution).groupby(["fill_model", "resolution"]).agg(
+            trades=("net", "size"), gross=("gross", "sum"), costs=("costs", "sum"), net=("net", "sum"),
+            ambiguous=("ambiguous", "sum")).reset_index().to_dict("records")
+    columns = ["qty", "accounting_entry_price", "accounting_exit_price"]
+    covered = filled.dropna(subset=columns) if all(c in filled for c in columns) else filled.iloc[:0]
+    stress = []
+    if len(covered):
+        turnover = (covered["qty"] * (covered[columns[1]].abs() + covered[columns[2]].abs())).sum()
+        for bps in (1, 3, 5):
+            drag = float(turnover * bps / 10000)
+            stress.append({"extra_bps_per_leg": bps, "additional_drag": drag,
+                           "net": float(covered["net"].sum()) - drag})
+    rates = load_yaml("costs.yaml")
+    return {"by_engine": engines, "by_fill_model": cohorts,
+            "execution_stress": {"covered_trades": len(covered), "excluded_trades": len(filled) - len(covered),
+                                 "scenarios": stress,
+                                 "basis": "Additional drag on both legs; fees unchanged; not a fill forecast"},
+            "cost_model": {"version": str(rates["version"]), "verification": rates.get("verification"),
+                           "limitations": "OHLC fills assume liquidity, no queue/partial fills; slippage is assumed"}}
+
+
 def performance(run_mode: str = "live") -> dict:
     df = trades_df(run_mode)
     recorded = df[df["status"].isin(FILLED)] if len(df) else df
@@ -147,13 +211,16 @@ def performance(run_mode: str = "live") -> dict:
     integrity = {"recorded_trades": len(recorded), "recorded_net": float(recorded["net"].sum()) if len(recorded) else 0,
                  "excluded_trades": len(excluded), "excluded_net": float(excluded["net"].sum()) if len(excluded) else 0,
                  "eligible_trades": len(filled), "basis": "timing-eligible only; not proof of executable returns"}
+    if len(filled):
+        filled = filled.sort_values([c for c in ("trade_date", "exit_time", "id") if c in filled])
+    execution = execution_report(recorded, filled)
     if filled.empty:
-        return {"metrics": {"trades": 0}, "integrity": integrity,
-                "equity": [], "daily": [], "weekly": [], "monthly": [], "by_symbol": [], "by_setup": []}
+        return clean({"metrics": {"trades": 0}, "integrity": integrity, **execution,
+                      "equity": [], "daily": [], "weekly": [], "monthly": [], "by_symbol": [], "by_setup": []})
     daily = filled.groupby("trade_date").agg(net=("net", "sum"), costs=("costs", "sum"), trades=("net", "size"),
                                              wins=("win", "sum")).reset_index()
     daily["equity"] = daily["net"].cumsum()
-    daily["drawdown"] = daily["equity"] - daily["equity"].cummax()
+    daily["drawdown"] = daily["equity"] - daily["equity"].cummax().clip(lower=0)
     wk = filled.assign(week=pd.to_datetime(filled["trade_date"]).dt.to_period("W-FRI").dt.start_time.dt.date)
     weekly = wk.groupby("week").agg(net=("net", "sum"), trades=("net", "size"), wins=("win", "sum")).reset_index()
     mo = filled.assign(month=pd.to_datetime(filled["trade_date"]).dt.to_period("M").dt.start_time.dt.date)
@@ -161,7 +228,7 @@ def performance(run_mode: str = "live") -> dict:
     by = lambda c: (filled.groupby(c).agg(trades=("net", "size"), win_rate=("win", "mean"), net=("net", "sum"))  # noqa: E731
                     .reset_index().to_dict("records"))
     filled = filled.assign(breakeven_p=np.nan)
-    return clean({"metrics": trading_metrics(filled.drop(columns=["breakeven_p"])), "integrity": integrity,
+    return clean({"metrics": trading_metrics(filled.drop(columns=["breakeven_p"])), "integrity": integrity, **execution,
                   "equity": daily.to_dict("records"),
                   "daily": daily[["trade_date", "net", "trades"]].to_dict("records"),
                   "weekly": weekly.to_dict("records"), "monthly": monthly.to_dict("records"),
@@ -182,7 +249,7 @@ def candidates_outcomes(run_mode: str) -> pd.DataFrame:
             CandidateOutcome, CandidateOutcome.candidate_id == DailyCandidate.id).where(
             DailyCandidate.run_mode == run_mode, CandidateOutcome.triggered.is_(True))).all()
     return pd.DataFrame([{"trade_date": c.trade_date, "symbol": c.symbol, "p": _p_at_entry(c, o), "win": int(o.win),
-                          "net": o.net} for c, o in rows])
+                          "net": o.net, "engine": strategy_engine(c.model_version)} for c, o in rows])
 
 
 @ttl_cache(120)
@@ -190,10 +257,16 @@ def calibration(run_mode: str = "live") -> dict:
     cands = candidates_outcomes(run_mode)
     tr = trades_df(run_mode)
     filled = timing_eligible(tr[tr["status"].isin(FILLED)]) if len(tr) else tr
-    out = {"candidates": [], "suggestions": [], "over_time": [], "n_candidates": int(len(cands)),
-           "n_trades": int(len(filled))}
+    heuristic_candidates = int((cands["engine"] == "scalp_heuristic").sum()) if len(cands) else 0
+    heuristic_trades = int((filled["engine"] == "scalp_heuristic").sum()) if len(filled) else 0
     if len(cands):
-        cands = cands.dropna(subset=["p"])
+        cands = cands[cands["engine"] == "daily_ml"].dropna(subset=["p"])
+    if len(filled):
+        filled = filled[filled["engine"] == "daily_ml"]
+    out = {"candidates": [], "suggestions": [], "over_time": [], "n_candidates": int(len(cands)),
+           "n_trades": int(len(filled)), "heuristic_candidates_excluded": heuristic_candidates,
+           "heuristic_trades_excluded": heuristic_trades, "basis": "daily ML only; heuristic probabilities excluded"}
+    if len(cands):
         out["candidates"] = calibration_table(cands["win"].values, cands["p"].values).to_dict("records")
         out["ece"] = float(np.average(np.abs(np.array([r["predicted"] - r["actual"] for r in out["candidates"]])),
                                       weights=[r["n"] for r in out["candidates"]]))
@@ -281,6 +354,8 @@ def overview(run_mode: str = "live") -> dict:
     def _sum_since(d0: date) -> float:
         return float(daily.loc[pd.to_datetime(daily["trade_date"]).dt.date >= d0, "net"].sum()) if len(daily) else 0.0
 
+    ml_probabilities = [x["probability"] for x in suggs
+                        if x.get("engine") == "daily_ml" and x.get("probability") is not None]
     filled_today = [x for x in suggs if x["status"] in FILLED
                     and x["timing_status"] in ("timing_eligible", "replay")]
     return clean({
@@ -289,7 +364,7 @@ def overview(run_mode: str = "live") -> dict:
         "period_pnl": {"today": _sum_since(day), "week": _sum_since(week_start), "month": _sum_since(month_start)},
         "today": {"trades": len(filled_today), "wins": sum(x["win"] for x in filled_today),
                   "open": sum(x["status"] in ("entered", "waiting") for x in suggs),
-                  "avg_confidence": float(np.mean([x["probability"] for x in suggs])) if suggs else None},
+                  "avg_confidence": float(np.mean(ml_probabilities)) if ml_probabilities else None},
         "model": {"version": mv.version, "train_to": mv.train_to,
                   "val_auc": (mv.metrics or {}).get("validation", {}).get("auc")} if mv else None,
         "decision": {"status": dd.status, "reason": dd.reason, "n_candidates": dd.n_candidates,

@@ -39,8 +39,8 @@ export default function SuggestionCard({ s, threshold = 0.7 }: { s: any; thresho
       </div>
 
       <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-500">
-        <span className="flex items-center gap-2">Probability <ProbBar p={s.probability} threshold={threshold} />
-          <Tip text={`Calibrated chance the target is hit before the stop. Confidence: ${s.confidence}. Minimum over the valid window.`} /></span>
+        <span className="flex items-center gap-2">{s.probability_basis === "assumed_heuristic" ? "Assumed p (not learned)" : "Model probability"} <ProbBar p={s.probability} threshold={threshold} />
+          <Tip text={s.probability_basis === "assumed_heuristic" ? "Rule-based scalp uses an unvalidated 55% assumption for EV screening; this is not calibrated confidence." : `Calibrated chance the target is hit before the stop. Confidence: ${s.confidence}. Minimum over the valid window.`} /></span>
         <span className="flex items-center gap-1.5"><Clock className="h-3.5 w-3.5" />valid {time(s.valid_from)}–{time(s.valid_until)} IST</span>
         {s.net != null && <span>Realized <b className={clsx("num", pnlClass(s.net))}>{inr(s.net, true)}</b> (costs {inr(s.costs)})</span>}
       </div>

@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from math import ceil
 
 from sqlalchemy import insert, select
 
@@ -18,7 +19,7 @@ from pt.db.engine import session_scope
 from pt.db.models import CandidateOutcome, DailyCandidate, PaperTrade, Suggestion, TradeEvent
 from pt.labeling.resolve import Bar, simulate
 from pt.model.dataset import label_row
-from pt.paper.pnl import trade_pnl
+from pt.paper.pnl import entry_fill_price, trade_pnl
 
 log = logging.getLogger(__name__)
 BarGetter = Callable[[str, date], tuple[list[Bar], str]]
@@ -31,6 +32,19 @@ def _ist(dt: datetime) -> datetime:
 
 def _utc(dt: datetime | None) -> datetime | None:
     return dt.astimezone(UTC).replace(tzinfo=None) if dt else None
+
+
+def _live_prefix(bars: list[Bar], valid_from: datetime, square_off: datetime, session_open: datetime) -> list[Bar]:
+    cursor = session_open + timedelta(minutes=5 * ceil((valid_from - session_open).total_seconds() / 300))
+    usable = []
+    for bar in sorted(bars, key=lambda b: b.start):
+        if bar.start < cursor and not usable:
+            continue
+        if bar.start != cursor or bar.end > square_off:
+            break
+        usable.append(bar)
+        cursor = bar.end
+    return usable
 
 
 def update_trades(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCalendar, calc: CostCalculator,
@@ -47,36 +61,51 @@ def update_trades(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCal
                                 PaperTrade.final.is_(False))).all()
         for pt, sg in rows:
             bars, src = get_bars(sg.symbol, day)
-            if not bars and not final:
+            if not bars and (run_mode == "live" or not final):
                 continue
             if not final:
                 bars = [b for b in bars if b.end <= now]
             vf, vu = _ist(sg.valid_from), _ist(sg.valid_until)
             if run_mode == "live":
                 vf = max(vf, _ist(sg.frozen_at))
-                bars = [b for b in bars if b.start >= vf and b.end <= square_off]
-            out = simulate(bars, sg.side, _kind(sg.setup), sg.entry, sg.target, sg.stop, vf, vu, square_off)
+                bars = _live_prefix(bars, vf, square_off, cal.session_open(day))
+                if not bars:
+                    log.warning("paper result pending: no contiguous eligible bars for %s on %s", sg.symbol, day)
+                    continue
+            out = simulate(bars, sg.side, _kind(sg.setup), sg.entry, sg.target, sg.stop, vf, vu, square_off,
+                           strict_limits=run_mode == "live")
             if out.exit_reason == "no_entry":
-                status = "expired" if (final or now >= vu) else "waiting"
-            elif out.exit_reason == "time" and not final and now < square_off:
+                observed_window = run_mode != "live" or bars[-1].end >= vu
+                status = "expired" if (final or now >= vu) and observed_window else "waiting"
+            elif out.exit_reason == "time" and ((run_mode == "live" and bars[-1].end < square_off)
+                                                or (not final and now < square_off)):
                 status = "entered"
             else:
                 status = STATUS[out.exit_reason]
             pt.status, pt.resolution, pt.ambiguous = status, src, bool(out.ambiguous)
             if out.triggered:
-                pt.entry_ts, pt.entry_price = _utc(out.entry_ts), out.entry_price
-                _event(s, pt.id, "entered", out.entry_ts, out.entry_price)
+                pt.entry_ts = _utc(out.entry_ts)
+                pt.entry_price = entry_fill_price(sg.side, _kind(sg.setup), out.entry_price, strat["slippage_bps"])
+                _event(s, pt.id, "entered", out.entry_ts, pt.entry_price)
             if status in ("target_hit", "stop_hit", "time_exit"):
                 pt.exit_ts, pt.exit_price = _utc(out.exit_ts), out.exit_price
                 p = trade_pnl(calc, strat["segment"], sg.side, _kind(sg.setup), out.entry_price, out.exit_price,
                               out.exit_reason, pt.qty, strat["slippage_bps"])
+                pt.entry_price, pt.exit_price = p.entry_fill, p.exit_fill
                 pt.gross, pt.costs, pt.net, pt.cost_breakdown = p.gross, p.costs.total, p.net, p.costs.to_dict()
-                _event(s, pt.id, status, out.exit_ts, out.exit_price,
+                pt.cost_breakdown["execution"] = {
+                    "fill_model": "strict-bars-v2" if run_mode == "live" else "legacy-bars",
+                    "cost_version": getattr(calc, "version", None), "segment": strat["segment"],
+                    "raw_entry": out.entry_price, "raw_exit": out.exit_price, "raw_gross": p.raw_gross,
+                    "slippage_bps": strat["slippage_bps"], "slippage_cost": p.slippage_cost,
+                    "limitations": "OHLC simulation; queue, partial fills and spread not observed"}
+                _event(s, pt.id, status, out.exit_ts, pt.exit_price,
                        {"ambiguous": out.ambiguous, "note": out.note, "net": round(p.net, 2)})
             if status == "expired":
                 _event(s, pt.id, "expired", vu, None)
-            pt.final = final or status in ("target_hit", "stop_hit", "time_exit", "expired")
-            results.append({"paper_trade_id": pt.id, "symbol": sg.symbol, "status": status, "net": pt.net})
+            pt.final = (final and run_mode != "live") or status in ("target_hit", "stop_hit", "time_exit", "expired")
+            results.append({"paper_trade_id": pt.id, "symbol": sg.symbol, "status": status, "net": pt.net,
+                            "data_pending": bool(final and not pt.final)})
     return results
 
 
@@ -107,8 +136,16 @@ def label_candidates(day: date, run_mode: str, get_bars: BarGetter, cal: Trading
                 sg = s.execute(select(Suggestion).where(Suggestion.candidate_id == c.id)).scalar_one()
                 sq_txt = get_settings().market.square_off
                 square_off = cal.session_close(day).replace(hour=int(sq_txt[:2]), minute=int(sq_txt[3:]))
+                vf = max(_ist(sg.valid_from), _ist(getattr(sg, "frozen_at", sg.valid_from)))
+                if run_mode == "live":
+                    bars = _live_prefix(bars, vf, square_off, cal.session_open(day))
+                    if not bars:
+                        continue
                 out = simulate(bars, c.side, c.kind, c.entry, c.target, c.stop,
-                               _ist(sg.valid_from), _ist(sg.valid_until), square_off)
+                               vf, _ist(sg.valid_until), square_off, strict_limits=run_mode == "live")
+                required_end = _ist(sg.valid_until) if out.exit_reason == "no_entry" else square_off
+                if run_mode == "live" and out.exit_reason in ("no_entry", "time") and bars[-1].end < required_end:
+                    continue
                 lab = {"triggered": out.triggered, "exit_reason": out.exit_reason, "win": out.win,
                        "ambiguous": out.ambiguous, "note": out.note, "entry_ts": out.entry_ts,
                        "exit_ts": out.exit_ts, "entry_price": out.entry_price, "exit_price": out.exit_price}
