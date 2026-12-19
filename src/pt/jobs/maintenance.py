@@ -24,7 +24,7 @@ from pt.paper.broker import pending_counts
 log = logging.getLogger(__name__)
 
 
-def backup(day: date | None = None, keep_days: int = 14) -> dict:
+def backup(day: date | None = None, keep_days: int = 14, force: bool = False) -> dict:
     """mysqldump of the project database only, gzipped, rotated. Credentials passed via a 0600 temp file."""
     day = day or datetime.now(IST).date()
 
@@ -61,7 +61,7 @@ def backup(day: date | None = None, keep_days: int = 14) -> dict:
                 p.unlink()
                 removed += 1
         return {"file": str(target), "bytes": target.stat().st_size, "removed_old": removed}
-    return run_job("backup", day, body)
+    return run_job("backup", day, body, force=force)
 
 
 # expected job cadence: (job name, latest IST time by which today's success is expected)

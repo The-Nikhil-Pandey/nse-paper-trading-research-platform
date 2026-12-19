@@ -172,10 +172,10 @@ def job_postmarket(day: str = typer.Option(None)) -> None:
 
 
 @job_app.command("backup")
-def job_backup() -> None:
+def job_backup(force: bool = typer.Option(False, help="Dump again even if today's backup succeeded")) -> None:
     """Daily gzipped mysqldump of the project database (rotated)."""
     from pt.jobs.maintenance import backup
-    _echo(backup())
+    _echo(backup(force=force))
 
 
 @job_app.command("health")

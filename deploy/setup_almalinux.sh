@@ -10,6 +10,8 @@ LOGS=/var/log/paper-trading
 BACKUPS=/var/backups/paper-trading
 PY=${PY:-python3.12}
 
+bash "$APP/deploy/quiesce.sh"
+
 id ptapp &>/dev/null || useradd --system --home-dir "$BASE" --shell /sbin/nologin ptapp
 mkdir -p "$APP" "$LOGS" "$BACKUPS"
 test -f "$APP/pyproject.toml" || { echo "code not found in $APP"; exit 1; }
@@ -27,7 +29,8 @@ sudo -u ptapp "$APP/.venv/bin/pip" install -q --upgrade pip
 sudo -u ptapp "$APP/.venv/bin/pip" install -q -r "$APP/requirements.lock"
 sudo -u ptapp "$APP/.venv/bin/pip" install -q -e "$APP" --no-deps
 
-# Database migrations + calendar (uses the limited app user from .env)
+# Fresh database dump before migrations, then migrations + calendar (uses the limited app user from .env)
+sudo -u ptapp bash -c "cd $APP && .venv/bin/pt job backup --force"
 sudo -u ptapp bash -c "cd $APP && .venv/bin/pt db upgrade && .venv/bin/pt db check && .venv/bin/pt data calendar"
 
 # systemd units + timers
@@ -52,7 +55,12 @@ EOF
 done < "$APP/deploy/systemd/timers.txt"
 install -m 644 "$APP/deploy/systemd/pt-api.service" /etc/systemd/system/
 install -m 644 "$APP/deploy/systemd/pt-feed.service" /etc/systemd/system/
+for unit in intraday health; do
+  install -d -m 755 "/etc/systemd/system/pt-job@$unit.service.d"
+  install -m 644 "$APP/deploy/systemd/pt-job@$unit.service.d/override.conf" "/etc/systemd/system/pt-job@$unit.service.d/"
+done
 systemctl daemon-reload
+systemctl reset-failed 'pt-job@*' 'pt-feed.service' 2>/dev/null || true
 for t in premarket open intraday postmarket backup health; do systemctl enable --now "pt-$t.timer"; done
 systemctl enable --now pt-feed.service
 systemctl restart pt-feed.service

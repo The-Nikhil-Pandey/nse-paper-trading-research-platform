@@ -1,3 +1,4 @@
+import time
 from datetime import date, datetime, timedelta
 from threading import Event
 from types import SimpleNamespace
@@ -108,6 +109,27 @@ def test_wrong_day_or_preopen_invocation_never_reads_provider(opening, monkeypat
     monkeypatch.setattr(daily, "_now", lambda: NOW.replace(hour=9, minute=0))
     assert daily._today_open("INFY", DAY, opening.source) is None
     opening.source.get_bars.assert_not_called()
+
+
+def test_past_day_live_fetch_returns_immediately_without_provider_reads(opening, monkeypatch):
+    monkeypatch.setattr(daily, "_now", lambda: NOW + timedelta(days=1))
+    started = time.monotonic()
+    opens, info = daily._today_opens(["INFY"], DAY)
+    assert time.monotonic() - started < 1
+    assert opens == {"INFY": None} and info["missing"] == ["INFY"]
+    opening.source.get_bars.assert_not_called()
+
+
+def test_non_live_dry_run_uses_stored_daily_open_not_live_or_intraday(opening, monkeypatch):
+    from pt.data import ingest
+    stored = {"1d": pd.DataFrame({"ts": pd.DatetimeIndex(["2026-12-17 09:15", "2026-12-18 09:15"], tz=IST),
+                                  "open": [990.0, 1001.0]})}
+    monkeypatch.setattr(ingest, "load_bars", lambda sym, interval: stored[interval])
+    monkeypatch.setattr(daily, "_today_opens", MagicMock(side_effect=AssertionError("live fetch in dry run")))
+    result = daily.open_job(DAY, run_mode="backtest")
+    assert result["_status"] == "success" and result["opens"] == {"INFY": 1001.0}
+    opening.source.get_bars.assert_not_called()
+    assert all("opening price" not in call.args[0] for call in daily.send.call_args_list)
 
 
 def test_failed_primary_uses_valid_official_daily_fallback(opening):

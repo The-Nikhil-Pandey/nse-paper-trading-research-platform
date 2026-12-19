@@ -147,10 +147,16 @@ def _today_opens(symbols: list[str], day: date, wait_minutes: float = 15, provid
         raise ValueError("opening fetch budget must be positive and at most 15 minutes")
     started = time.monotonic()
     deadline = started + wait_minutes * 60
-    providers = live_providers() if providers is None else providers
     opens = dict.fromkeys(symbols)
     details = {sym: {"observed_attempts": 0, "source": None, "last_problem": "daily open unavailable within budget"}
                for sym in symbols}
+    if _now().date() != day:
+        for detail in details.values():
+            detail["last_problem"] = "not the current session; live opening data cannot be read"
+        return opens, {"basis": "current-session provider daily open only; no intraday proxy",
+                       "budget_seconds": wait_minutes * 60, "elapsed_seconds": 0.0, "symbols": details,
+                       "missing": list(symbols)}
+    providers = live_providers() if providers is None else providers
     queue, stop = Queue(), Event()
 
     def fetch():
@@ -202,6 +208,26 @@ def _today_opens(symbols: list[str], day: date, wait_minutes: float = 15, provid
                    "symbols": details, "missing": [sym for sym, value in opens.items() if value is None]}
 
 
+def _stored_opens(symbols: list[str], day: date) -> tuple:
+    """Non-live dry runs/backtests: the stored official daily bar's open for that past session (never 5m)."""
+    from pt.data.ingest import load_bars
+    opens, details = {}, {}
+    for sym in symbols:
+        price, problem = None, "stored daily open missing/invalid"
+        try:
+            d1 = load_bars(sym, "1d")
+            rows = d1.loc[d1["ts"].dt.tz_convert(IST).dt.date == day, "open"] if not d1.empty else d1
+            value = float(rows.iloc[0]) if len(rows) == 1 else math.nan
+            if math.isfinite(value) and value > 0:
+                price, problem = value, None
+        except (KeyError, ValueError, TypeError) as exc:
+            problem = type(exc).__name__
+        opens[sym] = price
+        details[sym] = {"source": "stored daily bar" if price is not None else None, "last_problem": problem}
+    return opens, {"basis": "stored official daily open (non-live run)", "symbols": details,
+                   "missing": [sym for sym, value in opens.items() if value is None]}
+
+
 def open_job(day: date | None = None, run_mode: str = LIVE) -> dict:
     day = day or _now().date()
 
@@ -214,9 +240,9 @@ def open_job(day: date | None = None, run_mode: str = LIVE) -> dict:
         cfg, cal, calc = get_settings(), get_calendar(), get_cost_calculator()
         version, model = load_promoted()
         syms = _trade_symbols()
-        opens, opening_data = _today_opens(syms, day)
+        opens, opening_data = _today_opens(syms, day) if run_mode == LIVE else _stored_opens(syms, day)
         missing = opening_data["missing"]
-        if missing:
+        if missing and run_mode == LIVE:
             send("opening price unavailable", f"{missing}: no suggestions for these symbols today", "warning")
         status = {"_status": "failed" if missing else "success", "opens": opens,
                   "opening_data": opening_data, "model_version": version}

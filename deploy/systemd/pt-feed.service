@@ -3,8 +3,7 @@ Description=Shared paper-trading market quote stream (data only)
 After=network-online.target
 Wants=network-online.target
 OnFailure=pt-failure-alert@%n.service
-StartLimitIntervalSec=900
-StartLimitBurst=4
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -12,7 +11,7 @@ User=ptapp
 Group=ptapp
 WorkingDirectory=/opt/paper-trading/app
 ExecStart=/opt/paper-trading/app/.venv/bin/pt job feed
-Restart=on-failure
+Restart=always
 RestartSec=60
 MemoryHigh=256M
 MemoryMax=384M
