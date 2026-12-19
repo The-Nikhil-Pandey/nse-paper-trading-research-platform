@@ -68,7 +68,8 @@ bash "`$APP/deploy/setup_almalinux.sh"
 echo "deployed commit $commit"
 "@
     $remote = ($remote -replace "`r", "") + "`n"
-    Invoke-Native "remote deploy" { $remote | ssh -o BatchMode=yes $Server "bash -s" }
+    # Windows PowerShell pipes append CRLF; strip CR on the server so bash never sees a stray `r line.
+    Invoke-Native "remote deploy" { $remote | ssh -o BatchMode=yes $Server "tr -d '\r' | bash -s" }
 }
 finally {
     Remove-Item -Force -ErrorAction SilentlyContinue $envLive, $tar, $quiesce
