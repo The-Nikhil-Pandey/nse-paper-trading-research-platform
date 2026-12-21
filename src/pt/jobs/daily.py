@@ -341,9 +341,10 @@ def intraday(day: date | None = None) -> dict:
                 scan[symbol] = frame
         opens = {s: float(df.iloc[0]["open"]) for s, df in scan.items()}
         from pt.strategy.scalp import take_scalps
+        scalp_diag: dict = {}
         created = take_scalps(day, now, scan, atrs, opens, get_cost_calculator(),
                               cfg.strategy["capital_per_trade"], cfg.strategy["max_open_trades"],
-                              cfg.strategy["entry_cutoff"])
+                              cfg.strategy["entry_cutoff"], diag_out=scalp_diag)
         for c in created:
             send(f"scalp entry {c['symbol']}: {c['side'].upper()} @ {c['entry']:.2f}",
                  c["setup"], "info")
@@ -353,6 +354,7 @@ def intraday(day: date | None = None) -> dict:
                     send(f"{r['symbol']} paper trade: {r['status']}",
                          f"net Rs {r['net']:.0f}" if r["net"] is not None else "", "info")
         return {"updated": len(res), "scalps": created, "scan_blocked": blocked,
+                "scalp_scan": scalp_diag,
                 "data_unavailable": sorted(set(_trade_symbols()) - set(dfs)),
                 "sources": {s: df.attrs.get("feed") for s, df in dfs.items()}}
     return run_job("intraday", day, body, slot=slot)

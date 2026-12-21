@@ -76,8 +76,12 @@ def signals_for(sym: str, bars: pd.DataFrame, atr: float, open_price: float) -> 
 
 
 def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], atrs: dict[str, float],
-                opens: dict[str, float], calc, notional: float, max_open: int, cutoff: str) -> list[dict]:
-    """Create scalp paper trades from live signals. live_bars: {sym: today's 5m df}."""
+                opens: dict[str, float], calc, notional: float, max_open: int, cutoff: str,
+                diag_out: dict | None = None) -> list[dict]:
+    """Create scalp paper trades from live signals. live_bars: {sym: today's 5m df}.
+
+    diag_out, when provided, is filled with per-run diagnostics: how many raw signals each
+    symbol produced and how many were skipped for each reason (no_atr, done, qty, rr, ev)."""
     cutoff_t = datetime.strptime(cutoff, "%H:%M").time()
     now = now.astimezone(IST)
     valid_from = pd.Timestamp(now).ceil("5min").to_pydatetime()
@@ -95,30 +99,48 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
             select(Suggestion.symbol, Suggestion.setup).where(Suggestion.run_mode == "live",
                                                             Suggestion.trade_date == day))}
     created, slots = [], max_open - len(open_n)
+    if diag_out is not None:
+        diag_out.setdefault("filtered", {})
+        diag_out["open_positions"] = len(open_n)
     for sym, bars in live_bars.items():
         if slots <= 0:
             break
         atr, op = atrs.get(sym), opens.get(sym)
         if atr is None or op is None:
+            if diag_out is not None:
+                diag_out.setdefault("skipped", {})[sym] = "no atr/open history"
             continue
-        for sig in signals_for(sym, bars, atr, op):
+        sigs = signals_for(sym, bars, atr, op)
+        if diag_out is not None:
+            diag_out.setdefault("signals", {})[sym] = len(sigs)
+        for sig in sigs:
             if slots <= 0:
                 break
             if (sym, sig["setup"]) in done:
+                if diag_out is not None:
+                    diag_out["filtered"]["already_done"] = \
+                        diag_out["filtered"].get("already_done", 0) + 1
                 continue
             from pt.paper.pnl import quantity_for
             qty = quantity_for(notional, sig["entry"])
             if qty == 0:
+                if diag_out is not None:
+                    diag_out["filtered"]["qty_zero"] = diag_out["filtered"].get("qty_zero", 0) + 1
                 continue
             risk, reward = abs(sig["entry"] - sig["stop"]), abs(sig["target"] - sig["entry"])
             rr = reward / risk if risk else 0
             if rr < 0.3:
+                if diag_out is not None:
+                    diag_out["filtered"]["low_rr"] = diag_out["filtered"].get("low_rr", 0) + 1
                 continue
             from pt.paper.pnl import expected_net
             strat = get_settings().strategy
             ev = expected_net(calc, strat["segment"], sig["side"], "limit", sig["entry"], sig["target"],
                               sig["stop"], qty, 0.55, strat["slippage_bps"])
             if ev["net_expected"] < max(0, strat["min_net_expected_profit"]) or ev["net_win"] <= 0:
+                if diag_out is not None:
+                    diag_out["filtered"]["negative_ev"] = \
+                        diag_out["filtered"].get("negative_ev", 0) + 1
                 continue
             with session_scope() as s:
                 cid = s.execute(insert(DailyCandidate).values(
