@@ -45,6 +45,8 @@ class FnoStrategyCfg(BaseModel):
     throttle_lookback: int = 15
     throttle_min_n: int = 5
     expiry_buffer_days: int = 2
+    setup_cooldown_min: int = 45
+    max_per_underlying_day: int = 4
 
 
 class FnoSettings(BaseModel):

@@ -33,7 +33,7 @@ underlyings:
 paper:
   capital: 500000                    # total paper margin pool (₹)
   margin_pct: 0.14                   # conservative SPAN+exposure estimate per contract
-  max_open: 3
+  max_open: 4                        # learning phase: more simultaneous paper exposure
   max_lots_per_trade: 2
   slippage_pct: 0.0005               # 5 bps per futures leg (deeper than equity ticks)
   square_off: "15:15"
@@ -60,3 +60,5 @@ strategy:
   throttle_lookback: 15              # closed trades per (underlying, setup)
   throttle_min_n: 5                  # need >=5 samples before throttling
   expiry_buffer_days: 2              # skip contracts expiring within this window
+  setup_cooldown_min: 45             # same (underlying,setup) may re-enter after this gap
+  max_per_underlying_day: 4          # daily trade cap per underlying

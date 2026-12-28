@@ -50,8 +50,14 @@ def scan(now: datetime | None = None) -> dict:
         capacity = cfg.paper.max_open - open_pos - waiting
         busy = set(s.execute(select(FnoTrade.underlying).where(
             FnoTrade.trade_date == day, FnoTrade.status.in_(["waiting", "entered"]))).scalars().all())
-        done = {(t.underlying, t.setup) for t in s.execute(
-            select(FnoTrade).where(FnoTrade.trade_date == day)).scalars().all()}
+        today_rows = s.execute(select(FnoTrade).where(FnoTrade.trade_date == day)).scalars().all()
+        last_at: dict[tuple[str, str], datetime] = {}
+        per_underlying: dict[str, int] = {}
+        for t in today_rows:
+            key = (t.underlying, t.setup)
+            last_at[key] = max(last_at.get(key, t.created_at), t.created_at)
+            per_underlying[t.underlying] = per_underlying.get(t.underlying, 0) + 1
+        cooldown = timedelta(minutes=cfg.strategy.setup_cooldown_min)
 
         created = []
         for code, contract in contracts.items():
@@ -68,13 +74,17 @@ def scan(now: datetime | None = None) -> dict:
             diag["signals"][code] = int(sig is not None)
             if not sig:
                 continue
-            if (code, sig.setup) in done:
-                diag["skipped"][code] = "setup already done today"
+            naive = now.replace(tzinfo=None)
+            prev = last_at.get((code, sig.setup))
+            if prev is not None and naive - prev < cooldown:
+                diag["skipped"][code] = "setup cooldown"
+                continue
+            if per_underlying.get(code, 0) >= cfg.strategy.max_per_underlying_day:
+                diag["skipped"][code] = "daily cap"
                 continue
             if throttled(s, code, sig.setup, now):
                 diag["skipped"][code] = "learned throttle"
                 continue
-            naive = now.replace(tzinfo=None)
             row = FnoSignal(trade_date=day, underlying=code, contract=contract.contract,
                             token=contract.token, expiry=contract.expiry, lot_size=contract.lot_size,
                             side=sig.side, setup=sig.setup, entry=sig.entry, target=sig.target,
@@ -93,6 +103,8 @@ def scan(now: datetime | None = None) -> dict:
             created.append({"underlying": code, "setup": sig.setup, "side": sig.side,
                             "entry": sig.entry, "lots": sig.qty_lots})
             busy.add(code)
+            per_underlying[code] = per_underlying.get(code, 0) + 1
+            last_at[(code, sig.setup)] = naive
             capacity -= 1
     diag["created"] = created
     return {"status": "ok", **diag}
