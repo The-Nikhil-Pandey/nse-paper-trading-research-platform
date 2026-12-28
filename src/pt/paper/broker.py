@@ -86,13 +86,15 @@ def update_trades(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCal
             else:
                 status = STATUS[out.exit_reason]
             pt.status, pt.resolution, pt.ambiguous = status, src, bool(out.ambiguous)
-            if out.triggered:
+            tick_entry = bool((getattr(pt, "cost_breakdown", None) or {}).get("tick_entry"))
+            if out.triggered and not tick_entry:
                 pt.entry_ts = _utc(out.entry_ts)
                 pt.entry_price = entry_fill_price(sg.side, _kind(sg.setup), out.entry_price, strat["slippage_bps"])
                 _event(s, pt.id, "entered", out.entry_ts, pt.entry_price)
             if status in ("target_hit", "stop_hit", "time_exit"):
                 pt.exit_ts, pt.exit_price = _utc(out.exit_ts), out.exit_price
-                p = trade_pnl(calc, strat["segment"], sg.side, _kind(sg.setup), out.entry_price, out.exit_price,
+                raw_entry = float(pt.entry_price) if tick_entry and pt.entry_price else out.entry_price
+                p = trade_pnl(calc, strat["segment"], sg.side, _kind(sg.setup), raw_entry, out.exit_price,
                               out.exit_reason, pt.qty, strat["slippage_bps"])
                 pt.entry_price, pt.exit_price = p.entry_fill, p.exit_fill
                 pt.gross, pt.costs, pt.net, pt.cost_breakdown = p.gross, p.costs.total, p.net, p.costs.to_dict()
@@ -105,7 +107,7 @@ def update_trades(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCal
                         and getattr(calc, "version", None) == current_protocol["cost_version"]),
                     "fill_model": "strict-bars-v2" if run_mode == "live" else "legacy-bars",
                     "cost_version": getattr(calc, "version", None), "segment": strat["segment"],
-                    "raw_entry": out.entry_price, "raw_exit": out.exit_price, "raw_gross": p.raw_gross,
+                    "raw_entry": raw_entry, "raw_exit": out.exit_price, "raw_gross": p.raw_gross,
                     "slippage_bps": strat["slippage_bps"], "slippage_cost": p.slippage_cost,
                     "limitations": "OHLC simulation; queue, partial fills and spread not observed"}
                 _event(s, pt.id, status, out.exit_ts, pt.exit_price,

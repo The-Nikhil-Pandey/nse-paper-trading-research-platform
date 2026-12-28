@@ -17,6 +17,7 @@ from pt.calendar.trading import IST, get_calendar
 from pt.config import ROOT, RetryCfg, get_secrets, get_settings
 from pt.data.angel import AngelOneProvider
 from pt.data.live import snapshot_path, write_snapshot
+from pt.paper.tick_watcher import TickWatcher
 
 log = logging.getLogger(__name__)
 
@@ -91,6 +92,23 @@ def connect_once(provider: AngelOneProvider, symbols: list, book_path: Path):
     ws = websocket.WebSocketApp("wss://smartapisocket.angelone.in/smart-stream", header=headers,
                                  on_open=opened, on_message=message, on_close=closed, on_error=failed)
     done = Event()
+    watcher = TickWatcher(calc=_cost_calc(), day=datetime.now(IST).date())
+
+    def tick_loop():
+        while not done.wait(1):
+            now = datetime.now(IST)
+            if time.monotonic() - watcher.last_refresh > 30:
+                try:
+                    watcher.refresh(now)
+                    watcher.last_refresh = time.monotonic()
+                except Exception as exc:
+                    log.warning("tick watcher refresh failed (%s)", type(exc).__name__)
+                    continue
+            try:
+                for fill in watcher.on_quotes(book.quotes, now):
+                    log.info("tick fill: %s", fill)
+            except Exception as exc:
+                log.warning("tick watcher error (%s)", type(exc).__name__)
 
     def watchdog():
         cal = get_calendar()
@@ -101,17 +119,25 @@ def connect_once(provider: AngelOneProvider, symbols: list, book_path: Path):
                 return
 
     worker = Thread(target=watchdog, daemon=True)
+    ticks = Thread(target=tick_loop, daemon=True)
     previous = signal.signal(signal.SIGTERM, stop)
     worker.start()
+    ticks.start()
     try:
         ws.run_forever(sslopt={"cert_reqs": ssl.CERT_REQUIRED, "check_hostname": True},
                        ping_interval=10, ping_timeout=5, ping_payload="ping")
     finally:
         done.set()
         worker.join(timeout=2)
+        ticks.join(timeout=2)
         signal.signal(signal.SIGTERM, previous)
         ws.close()
         closed()
+
+
+def _cost_calc():
+    from pt.costs.factory import get_cost_calculator
+    return get_cost_calculator()
 
 
 def run_feed():
