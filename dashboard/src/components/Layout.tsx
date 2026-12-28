@@ -8,6 +8,7 @@ import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router";
 import { api, useApi } from "../lib/api";
 import { useTheme } from "../lib/state";
+import LiveTape from "./LiveTape";
 import { Badge } from "./ui";
 
 const NAV = [
@@ -80,6 +81,7 @@ export default function Layout() {
         <header className="sticky top-0 z-40 flex items-center gap-3 border-b border-slate-200/70 bg-white/60 px-4 py-3 backdrop-blur-xl sm:px-6 dark:border-white/[0.06] dark:bg-[#06080d]/60">
           <button className="btn-ghost lg:hidden" onClick={() => setOpen(!open)}>{open ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}</button>
           <Badge tone={ms.tone} dot={ms.dot}>{ms.label}</Badge>
+          <LiveTape />
           {ov.data?.model && (
             <span className="hidden text-xs text-slate-500 md:inline">model <span className="num text-slate-700 dark:text-slate-300">{ov.data.model.version}</span></span>
           )}

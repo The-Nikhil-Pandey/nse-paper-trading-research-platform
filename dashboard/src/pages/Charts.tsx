@@ -1,10 +1,44 @@
 import type { SeriesMarker, Time } from "lightweight-charts";
 import { CandlestickChart } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import CandleChart, { type PriceLine } from "../components/CandleChart";
 import { Badge, Card, Empty, ErrorBox, Loading, PageHeader, Segmented } from "../components/ui";
 import { useApi } from "../lib/api";
+import { useLiveQuotes } from "../lib/live";
 import { dateFmt, px, setupName, STATUS } from "../lib/format";
+
+/** Live tick sparkline for one symbol — accumulates LTPs from /ws/quotes. */
+function LiveSpark({ symbol }: { symbol: string }) {
+  const { quotes, connected } = useLiveQuotes();
+  const ticks = useRef<number[]>([]);
+  const [, force] = useState(0);
+  const ltp = quotes[symbol]?.price;
+
+  useEffect(() => { ticks.current = []; }, [symbol]);
+  useEffect(() => {
+    if (ltp && ticks.current[ticks.current.length - 1] !== ltp) {
+      ticks.current = [...ticks.current.slice(-119), ltp];
+      force((n) => n + 1);
+    }
+  }, [ltp]);
+
+  if (!connected || !ltp) return null;
+  const t = ticks.current;
+  const lo = Math.min(...t), hi = Math.max(...t), span = hi - lo || 1;
+  const pts = t.map((v, i) => `${(i / Math.max(t.length - 1, 1)) * 100},${30 - ((v - lo) / span) * 26}`).join(" ");
+  const up = t.length > 1 && t[t.length - 1] >= t[0];
+  return (
+    <span className="flex items-center gap-2">
+      <span className={`num text-sm font-semibold ${up ? "text-emerald-500" : "text-rose-500"}`}>{px(ltp)}</span>
+      {t.length > 1 && (
+        <svg viewBox="0 0 100 32" className="h-6 w-16" preserveAspectRatio="none">
+          <polyline fill="none" stroke={up ? "#10b981" : "#f43f5e"} strokeWidth="1.5" points={pts} />
+        </svg>
+      )}
+      <span className="text-[10px] uppercase tracking-wide text-emerald-500">live</span>
+    </span>
+  );
+}
 
 const LEVEL_COLOR: Record<string, string> = {
   R3: "#f43f5e", R2: "#fb7185", R1: "#fda4af", P: "#a78bfa", S1: "#6ee7b7", S2: "#34d399", S3: "#10b981",
@@ -71,7 +105,7 @@ export default function Charts() {
           <Card title={<>{sym} · daily <Badge tone="violet">{dateFmt(d.day)}</Badge></>} hint="Pivot lines are computed from the previous session's high, low and close.">
             <CandleChart data={d.candles} lines={pivotLines} />
           </Card>
-          <Card title={`${sym} · intraday ${dateFmt(d.day)}`} hint="5-minute candles (60-minute when 5-minute data is not available). Cyan = entry, green = target, red = stop.">
+          <Card title={<span className="flex items-center gap-3">{sym} · intraday {dateFmt(d.day)} <LiveSpark symbol={sym} /></span>} hint="5-minute candles (60-minute when 5-minute data is not available). Cyan = entry, green = target, red = stop.">
             {d.intraday?.length ? (
               <>
                 <CandleChart data={d.intraday} lines={[...pivotLines, ...tradeLines]} markers={markers} intraday height={460} />

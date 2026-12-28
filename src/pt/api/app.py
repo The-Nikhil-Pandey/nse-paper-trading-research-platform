@@ -6,6 +6,7 @@ No endpoint can place orders: this is a paper-trading-only system.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -16,13 +17,14 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from pt.api import queries as q
 from pt.config import ROOT, get_secrets, get_settings
+from pt.data.live import read_snapshot, snapshot_path
 from pt.safety import assert_paper_only
 
 assert_paper_only()
@@ -177,6 +179,25 @@ def chart(symbol: str, day: date | None = None, m: str = Depends(mode), _: str =
 @app.get("/api/ping")
 def ping():
     return {"ok": True}
+
+
+@app.websocket("/ws/quotes")
+async def ws_quotes(ws: WebSocket):
+    """Streams the live LTP snapshot (~1s) to dashboard clients. Read-only; cookie-authed."""
+    if not _verify(ws.cookies.get(COOKIE)):
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    path, last = snapshot_path("quotes"), None
+    try:
+        while True:
+            data = read_snapshot(path)
+            if data != last:
+                last = data
+                await ws.send_json(data)
+            await asyncio.sleep(1)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
 
 
 # ---- built frontend (single-page app)
