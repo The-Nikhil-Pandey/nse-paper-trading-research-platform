@@ -4,12 +4,31 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import CandleChart, { type PriceLine } from "../components/CandleChart";
 import { Badge, Card, Empty, ErrorBox, Loading, PageHeader, Segmented } from "../components/ui";
 import { useApi } from "../lib/api";
-import { useLiveQuotes } from "../lib/live";
+import { useLiveFeed } from "../lib/live";
 import { dateFmt, px, setupName, STATUS } from "../lib/format";
+
+const TFS = [{ v: "1", label: "1m" }, { v: "5", label: "5m" }, { v: "15", label: "15m" }, { v: "30", label: "30m" }, { v: "60", label: "60m" }];
+const IST_OFFSET = 5.5 * 3600;
+const SESSION_OPEN_IST = 9 * 3600 + 15 * 60;   // 09:15 IST wall-clock seconds
+
+/** Aggregate source candles into `tfMin` slots aligned to the 09:15 session open (IST-epoch axis). */
+function aggregate(candles: any[], tfMin: number) {
+  const tf = tfMin * 60;
+  const slots = new Map<number, any>();
+  for (const c of candles) {
+    const t = c.time as number;
+    const rel = ((t - SESSION_OPEN_IST) % 86400 + 86400) % 86400;
+    const bucket = t - (rel % tf);
+    const s = slots.get(bucket);
+    if (s) { s.high = Math.max(s.high, c.high); s.low = Math.min(s.low, c.low); s.close = c.close; }
+    else slots.set(bucket, { time: bucket, open: c.open, high: c.high, low: c.low, close: c.close });
+  }
+  return [...slots.values()].sort((a, b) => a.time - b.time);
+}
 
 /** Live tick sparkline for one symbol — accumulates LTPs from /ws/quotes. */
 function LiveSpark({ symbol }: { symbol: string }) {
-  const { quotes, connected } = useLiveQuotes();
+  const { quotes, connected } = useLiveFeed();
   const ticks = useRef<number[]>([]);
   const [, force] = useState(0);
   const ltp = quotes[symbol]?.price;
@@ -56,9 +75,27 @@ export default function Charts() {
   const [sym, setSym] = useState("HDFCBANK");
   const [day, setDay] = useState("");
   const [method, setMethod] = useState("classic");
+  const [tf, setTf] = useState("5");
   const trades = useApi<any[]>("/api/trades");
   const q = useApi<any>(`/api/chart/${sym}${day ? `?day=${day}` : ""}`);
+  const feed = useLiveFeed();
   const d = q.data;
+
+  const todayIST = new Date(Date.now() + IST_OFFSET * 1000).toISOString().slice(0, 10);
+  const isToday = (d?.day ?? "") === todayIST || (!day && !d?.day);
+
+  /** Today's chart = websocket 1m tick buckets aggregated to the selected timeframe
+   *  (includes the still-forming candle); other days = stored provider bars. */
+  const intraday = useMemo(() => {
+    if (isToday && feed.connected && feed.bars[sym]?.length) {
+      const candles = feed.bars[sym].map((b) => ({
+        time: b.ts + IST_OFFSET, open: b.o, high: b.h, low: b.l, close: b.c,
+      }));
+      return aggregate(candles, Number(tf));
+    }
+    if (tf === "1") return d?.intraday ?? [];          // no 1m history offline; show stored bars as-is
+    return aggregate(d?.intraday ?? [], Number(tf));
+  }, [isToday, feed.connected, feed.bars, sym, tf, d]);
 
   const piv = d?.pivots?.[method] ?? {};
   const pivotLines: PriceLine[] = useMemo(() => Object.entries(piv).map(([k, v]) => ({
@@ -91,6 +128,7 @@ export default function Charts() {
             {symbols.map((s) => <option key={s} value={s}>{s}</option>)}
           </select>
           <Segmented value={method} onChange={setMethod} options={["classic", "fibonacci", "camarilla"].map((m) => ({ value: m, label: m[0].toUpperCase() + m.slice(1) }))} />
+          <Segmented value={tf} onChange={setTf} options={TFS.map((t) => ({ value: t.v, label: t.label }))} />
           <input type="date" className="input w-auto" value={day} onChange={(e) => setDay(e.target.value)} />
         </div>
       </PageHeader>
@@ -106,9 +144,9 @@ export default function Charts() {
             <CandleChart data={d.candles} lines={pivotLines} />
           </Card>
           <Card title={<span className="flex items-center gap-3">{sym} · intraday {dateFmt(d.day)} <LiveSpark symbol={sym} /></span>} hint="5-minute candles (60-minute when 5-minute data is not available). Cyan = entry, green = target, red = stop.">
-            {d.intraday?.length ? (
+            {intraday?.length ? (
               <>
-                <CandleChart data={d.intraday} lines={[...pivotLines, ...tradeLines]} markers={markers} intraday height={460} />
+                <CandleChart data={intraday} lines={[...pivotLines, ...tradeLines]} markers={markers} intraday height={460} />
                 {d.trades?.map((t: any) => (
                   <div key={t.id} className="mt-3 text-xs text-slate-500">{setupName(t.setup)} · {STATUS[t.status]?.label} · net <b className="num">{t.net?.toFixed(0) ?? "—"}</b></div>
                 ))}

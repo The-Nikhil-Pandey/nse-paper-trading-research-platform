@@ -40,7 +40,7 @@ class QuoteBook:
                       for k, b in sorted(bkts.items())] for sym, bkts in self.bars.items()}})
 
     def _add_tick_bar(self, symbol: str, exchange_ts: float, price: float) -> None:
-        bucket = int(exchange_ts // 300 * 300)
+        bucket = int(exchange_ts // 60 * 60)
         bkts = self.bars.setdefault(symbol, {})
         b = bkts.get(bucket)
         if b is None:

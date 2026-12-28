@@ -200,6 +200,27 @@ async def ws_quotes(ws: WebSocket):
         pass
 
 
+@app.websocket("/ws/live")
+async def ws_live(ws: WebSocket):
+    """Streams LTP quotes + 1-minute tick candles (including the forming bucket). Read-only."""
+    if not _verify(ws.cookies.get(COOKIE)):
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    qpath, bpath, last = snapshot_path("quotes"), snapshot_path("tick_bars"), None
+    try:
+        while True:
+            q, b = read_snapshot(qpath), read_snapshot(bpath)
+            data = {"connected": q.get("connected"), "quotes": q.get("quotes", {}),
+                    "bars": b.get("bars", {})}
+            if data != last:
+                last = data
+                await ws.send_json(data)
+            await asyncio.sleep(1)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+
+
 # ---- built frontend (single-page app)
 if (DIST / "assets").exists():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")

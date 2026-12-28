@@ -21,7 +21,7 @@ def packet(token: bytes, seq: int, epoch_ms: int, paise: int) -> bytes:
     return bytes(p)
 
 
-def test_tick_bars_aggregate_per_5m_bucket(tmp_path):
+def test_tick_bars_aggregate_per_1m_bucket(tmp_path):
     book = QuoteBook({"TK": "INFY"}, tmp_path / "q.json", tmp_path / "b.json")
 
     def send(seq, offset_s, paise):
@@ -29,8 +29,8 @@ def test_tick_bars_aggregate_per_5m_bucket(tmp_path):
         return book.accept(packet(b"TK", seq, int(ts * 1000), paise),
                            datetime.fromtimestamp(ts + 1, IST))
     assert send(1, 10, 100050)
-    assert send(2, 60, 100120)
-    assert send(3, 300, 100010)                          # next bucket
+    assert send(2, 30, 100120)
+    assert send(3, 60, 100010)                           # next 1m bucket
     bars = book.bars["INFY"]
     assert len(bars) == 2
     b0 = bars[int(OPEN_EPOCH)]
@@ -51,11 +51,12 @@ def test_merge_extends_only_contiguous_buckets():
                                   open_ts + pd.Timedelta(minutes=10)]
 
 
-def test_tick_frames_filter_completed_and_stale(tmp_path, monkeypatch):
+def test_tick_frames_rebuild_5m_from_1m_buckets(tmp_path, monkeypatch):
     bars = {"INFY": [
-        {"ts": OPEN_EPOCH, "o": 100, "h": 101, "l": 99, "c": 100.5, "n": 12},       # completed
-        {"ts": OPEN_EPOCH + 300, "o": 100.5, "h": 101, "l": 100, "c": 100.8, "n": 3},  # still forming
-        {"ts": OPEN_EPOCH - 300, "o": 1, "h": 1, "l": 1, "c": 1, "n": 1},           # pre-open: dropped
+        *[{"ts": OPEN_EPOCH + 60 * i, "o": 100 + i, "h": 101 + i, "l": 99 + i,
+           "c": 100.5 + i, "n": 4} for i in range(5)],     # complete 09:15-09:20 5m slot
+        {"ts": OPEN_EPOCH + 300, "o": 105, "h": 106, "l": 104, "c": 105.5, "n": 3},  # forming next
+        {"ts": OPEN_EPOCH - 60, "o": 1, "h": 1, "l": 1, "c": 1, "n": 1},             # pre-open: dropped
     ]}
     (tmp_path / "live_tick_bars.json").write_text(
         '{"connected": true, "bars": ' + __import__("json").dumps(bars) + "}")
@@ -63,7 +64,9 @@ def test_tick_frames_filter_completed_and_stale(tmp_path, monkeypatch):
     now = datetime(2026, 12, 28, 9, 22, tzinfo=IST)
     frames = live._tick_frames(DAY, now, CAL)
     assert list(frames) == ["INFY"]
-    assert len(frames["INFY"]) == 1 and frames["INFY"].iloc[0]["close"] == 100.5
+    row = frames["INFY"].iloc[0]
+    assert (row["open"], row["high"], row["low"], row["close"], row["volume"]) == (100, 105, 99, 104.5, 20)
+    assert len(frames["INFY"]) == 1
     # disconnected snapshot yields nothing
     (tmp_path / "live_tick_bars.json").write_text('{"connected": false, "bars": {}}')
     assert live._tick_frames(DAY, now, CAL) == {}

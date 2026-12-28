@@ -106,8 +106,9 @@ def live_providers():
 
 
 def _tick_frames(day: date, now: datetime, cal: TradingCalendar) -> dict[str, pd.DataFrame]:
-    """Today's candles aggregated from websocket ticks (live_tick_bars.json), completed buckets only.
-    Tick count stands in for volume. Returns {} when the snapshot is missing/stale/disconnected."""
+    """Today's 5m candles rebuilt from websocket 1m tick buckets (live_tick_bars.json).
+    A 5m slot is used only when all five 1m sub-buckets are complete; tick count stands in
+    for volume. Returns {} when the snapshot is missing/stale/disconnected."""
     snap = read_snapshot(snapshot_path("tick_bars"))
     if snap.get("connected") is not True or not isinstance(snap.get("bars"), dict):
         return {}
@@ -115,18 +116,27 @@ def _tick_frames(day: date, now: datetime, cal: TradingCalendar) -> dict[str, pd
     cutoff = min(pd.Timestamp(now), close_ts).timestamp()
     out = {}
     for sym, bars in snap["bars"].items():
-        rows = []
+        minute: dict[int, dict] = {}
         for b in bars:
             try:
-                t = float(b["ts"])
+                t = int(float(b["ts"]))
                 o, h, lo, c, n = (float(b[k]) for k in ("o", "h", "l", "c", "n"))
             except (KeyError, TypeError, ValueError):
                 continue
-            if t < open_ts.timestamp() or t + 300 > cutoff or not all(
+            if t % 60 or t < open_ts.timestamp() or t + 60 > cutoff or not all(
                     math.isfinite(x) and x > 0 for x in (o, h, lo, c)):
                 continue
-            rows.append({"ts": pd.Timestamp(t, unit="s", tz="UTC"), "open": o, "high": h,
-                         "low": lo, "close": c, "volume": max(int(n), 0)})
+            minute[t] = {"o": o, "h": h, "l": lo, "c": c, "n": max(int(n), 0)}
+        rows = []
+        slot = int(open_ts.timestamp())
+        while slot + 300 <= cutoff:
+            parts = [minute.get(slot + 60 * i) for i in range(5)]
+            if all(parts):
+                rows.append({"ts": pd.Timestamp(slot, unit="s", tz="UTC"),
+                             "open": parts[0]["o"], "high": max(p["h"] for p in parts),
+                             "low": min(p["l"] for p in parts), "close": parts[-1]["c"],
+                             "volume": sum(p["n"] for p in parts)})
+            slot += 300
         if rows:
             out[sym] = pd.DataFrame(rows).sort_values("ts").reset_index(drop=True)
     return out

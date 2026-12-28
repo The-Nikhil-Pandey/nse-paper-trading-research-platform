@@ -2,6 +2,7 @@ import { BrainCircuit, CircleOff, IndianRupee, Percent, Sparkles, Target } from 
 import { Link } from "react-router";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { axisProps, ChartTip, useChartColors } from "../components/charts";
+import LivePositions from "../components/LivePositions";
 import SuggestionCard from "../components/SuggestionCard";
 import { Badge, Card, Empty, ErrorBox, Loading, PageHeader, Stat } from "../components/ui";
 import { useApi } from "../lib/api";
@@ -74,6 +75,7 @@ export default function Overview() {
 
       <div className="mt-6 grid gap-6 xl:grid-cols-5">
         <div className="space-y-4 xl:col-span-3">
+          <LivePositions trades={trades ?? []} />
           <h2 className="label">Today's suggestions</h2>
           {d.suggestions.length ? d.suggestions.map((s: any) => <SuggestionCard key={s.id} s={s} threshold={th} />)
             : <div className="glass"><Empty icon={<CircleOff className="h-5 w-5" />} title="Nothing qualified">No setup cleared the rules today.</Empty></div>}
