@@ -23,15 +23,31 @@ log = logging.getLogger(__name__)
 
 
 class QuoteBook:
-    def __init__(self, tokens: dict[str, str], path: Path):
+    def __init__(self, tokens: dict[str, str], path: Path, bars_path: Path | None = None):
         self.tokens, self.path = tokens, path
+        self.bars_path = bars_path
         self.quotes: dict[str, dict] = {}
+        self.bars: dict[str, dict[int, dict]] = {}      # symbol -> bucket_epoch -> candle
         self.connected = False
         self.last_write = 0.0
         self.last_tick = time.monotonic()
 
     def publish(self):
         write_snapshot(self.path, {"connected": self.connected, "quotes": self.quotes})
+        if self.bars_path is not None:
+            write_snapshot(self.bars_path, {"connected": self.connected, "bars": {
+                sym: [{"ts": k, "o": b["o"], "h": b["h"], "l": b["l"], "c": b["c"], "n": b["n"]}
+                      for k, b in sorted(bkts.items())] for sym, bkts in self.bars.items()}})
+
+    def _add_tick_bar(self, symbol: str, exchange_ts: float, price: float) -> None:
+        bucket = int(exchange_ts // 300 * 300)
+        bkts = self.bars.setdefault(symbol, {})
+        b = bkts.get(bucket)
+        if b is None:
+            bkts[bucket] = {"o": price, "h": price, "l": price, "c": price, "n": 1}
+        else:
+            b["h"], b["l"], b["c"] = max(b["h"], price), min(b["l"], price), price
+            b["n"] += 1
 
     def accept(self, packet: bytes, received: datetime) -> bool:
         if not isinstance(packet, bytes) or len(packet) < 51 or packet[:2] != b"\x01\x01":
@@ -51,17 +67,19 @@ class QuoteBook:
         self.last_tick = time.monotonic()
         self.quotes[symbol] = {"sequence": sequence, "exchange_ts": exchange_ts,
                                "received_ts": received.timestamp(), "price": price}
+        self._add_tick_bar(symbol, exchange_ts, price)
         if time.monotonic() - self.last_write >= 1:
             self.publish()
             self.last_write = time.monotonic()
         return True
 
 
-def connect_once(provider: AngelOneProvider, symbols: list, book_path: Path):
+def connect_once(provider: AngelOneProvider, symbols: list, book_path: Path,
+                 bars_path: Path | None = None):
     api = provider._client()
     secrets = get_secrets()
     tokens = {provider._token(symbol): symbol.code for symbol in symbols}
-    book = QuoteBook(tokens, book_path)
+    book = QuoteBook(tokens, book_path, bars_path)
     book.publish()
     headers = {"Authorization": api.access_token, "x-api-key": secrets.angel_api_key.get_secret_value(),
                "x-client-code": secrets.angel_client_code, "x-feed-token": api.feed_token}
@@ -157,7 +175,7 @@ def run_feed():
                 continue
             try:
                 provider = AngelOneProvider(RetryCfg(attempts=1), ROOT / ".cache", cfg.market.session_open)
-                connect_once(provider, cfg.symbols, path)
+                connect_once(provider, cfg.symbols, path, snapshot_path("tick_bars"))
             except Exception as exc:
                 log.warning("live quote collector reconnect needed (%s)", type(exc).__name__)
                 write_snapshot(path, {"connected": False, "quotes": {}})

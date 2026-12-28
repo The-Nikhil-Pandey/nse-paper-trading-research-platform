@@ -340,11 +340,12 @@ def intraday(day: date | None = None) -> dict:
                                                           quote=quotes.get("quotes", {}).get(symbol))
                 scan[symbol] = frame
         opens = {s: float(df.iloc[0]["open"]) for s, df in scan.items()}
-        from pt.strategy.scalp import take_scalps
+        from pt.strategy.scalp import day_bias, take_scalps
         scalp_diag: dict = {}
         created = take_scalps(day, now, scan, atrs, opens, get_cost_calculator(),
                               cfg.strategy["capital_per_trade"], cfg.strategy["max_open_trades"],
-                              cfg.strategy["entry_cutoff"], diag_out=scalp_diag)
+                              cfg.strategy["entry_cutoff"], diag_out=scalp_diag,
+                              bias=day_bias(scan, opens))
         for c in created:
             send(f"scalp entry {c['symbol']}: {c['side'].upper()} @ {c['entry']:.2f}",
                  c["setup"], "info")

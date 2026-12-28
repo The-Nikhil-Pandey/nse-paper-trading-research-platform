@@ -112,6 +112,15 @@ def update_trades(day: date, run_mode: str, get_bars: BarGetter, cal: TradingCal
                     "limitations": "OHLC simulation; queue, partial fills and spread not observed"}
                 _event(s, pt.id, status, out.exit_ts, pt.exit_price,
                        {"ambiguous": out.ambiguous, "note": out.note, "net": round(p.net, 2)})
+                if (getattr(sg, "model_version", "") or "").startswith("scalp-live") \
+                        and getattr(sg, "candidate_id", None):
+                    s.execute(insert(CandidateOutcome).prefix_with("IGNORE").values(
+                        candidate_id=sg.candidate_id, triggered=True,
+                        exit_reason=out.exit_reason, win=bool(p.net > 0),
+                        ambiguous=bool(out.ambiguous), resolution=src, note=out.note or None,
+                        entry_ts=_utc(out.entry_ts), entry_price=raw_entry,
+                        exit_ts=_utc(out.exit_ts), exit_price=out.exit_price,
+                        gross=p.gross, costs=p.costs.total, net=p.net))
             if status == "expired":
                 _event(s, pt.id, "expired", vu, None)
             pt.final = (final and run_mode != "live") or status in ("target_hit", "stop_hit", "time_exit", "expired")

@@ -203,4 +203,47 @@ def test_scalp_rejects_unaffordable_or_negative_net_ev(monkeypatch, notional, ta
                                {"INFY": pd.DataFrame()}, {"INFY": 20}, {"INFY": 1000},
                                ConfigCostCalculator(load_yaml("costs.yaml")), notional, 4, "14:30")
     assert result == []
-    assert session.execute.call_count == 2
+    assert session.execute.call_count == 3  # open positions + done setups + closed-scalp stats
+
+
+def test_scalp_regime_bias_and_learned_throttle(monkeypatch):
+    session = MagicMock()
+    session.execute.return_value.scalars.return_value.all.return_value = []
+    session.execute.return_value.__iter__.return_value = iter([])
+
+    @contextmanager
+    def scope():
+        yield session
+
+    sig = {"side": "sell", "entry": 1000, "target": 990, "stop": 1010,
+           "setup": "scalp_momentum", "reason": "t"}
+    monkeypatch.setattr(scalp, "session_scope", scope)
+    monkeypatch.setattr(scalp, "signals_for", lambda *a: [sig])
+    monkeypatch.setattr(scalp, "_closed_scalp_stats", lambda d: {})
+    d = {}
+    scalp.take_scalps(date(2026, 12, 28), datetime(2026, 12, 28, 11, 0, tzinfo=IST),
+                      {"INFY": pd.DataFrame()}, {"INFY": 20.0}, {"INFY": 1000.0},
+                      ConfigCostCalculator(load_yaml("costs.yaml")), 100000, 4, "14:30",
+                      diag_out=d, bias="long")
+    assert d["filtered"]["regime_bias"] == 1
+
+    monkeypatch.setattr(scalp, "_closed_scalp_stats",
+                        lambda d: {("INFY", "scalp_momentum"): [-100.0] * 9})
+    d = {}
+    scalp.take_scalps(date(2026, 12, 28), datetime(2026, 12, 28, 11, 0, tzinfo=IST),
+                      {"INFY": pd.DataFrame()}, {"INFY": 20.0}, {"INFY": 1000.0},
+                      ConfigCostCalculator(load_yaml("costs.yaml")), 100000, 4, "14:30",
+                      diag_out=d, bias="both")
+    assert d["filtered"]["learned_throttle"] == 1
+
+
+def test_day_bias_from_breadth():
+    def df(c):
+        return pd.DataFrame({"ts": [pd.Timestamp("2026-12-28 09:15", tz="Asia/Kolkata")],
+                             "open": [100], "high": [101], "low": [99], "close": [c],
+                             "volume": [1]})
+    syms = [f"S{i}" for i in range(15)]
+    opens = dict.fromkeys(syms, 100.0)
+    assert scalp.day_bias({s: df(110 if i < 9 else 90) for i, s in enumerate(syms)}, opens) == "long"
+    assert scalp.day_bias({s: df(110 if i < 3 else 90) for i, s in enumerate(syms)}, opens) == "short"
+    assert scalp.day_bias({s: df(110 if i < 8 else 90) for i, s in enumerate(syms)}, opens) == "both"

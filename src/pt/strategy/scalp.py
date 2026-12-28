@@ -75,9 +75,37 @@ def signals_for(sym: str, bars: pd.DataFrame, atr: float, open_price: float) -> 
     return [s for s in out if s["stop"] > 0 and abs(s["target"] - s["entry"]) > 0]
 
 
+def _closed_scalp_stats(day: date) -> dict[tuple[str, str], list[float]]:
+    """Recent closed scalp nets per (symbol, setup) over the last 15 live sessions."""
+    from sqlalchemy import desc
+    with session_scope() as s:
+        rows = s.execute(
+            select(Suggestion.symbol, Suggestion.setup, PaperTrade.net)
+            .join(PaperTrade, PaperTrade.suggestion_id == Suggestion.id)
+            .where(PaperTrade.run_mode == "live", PaperTrade.final.is_(True),
+                   PaperTrade.net.is_not(None), PaperTrade.trade_date <= day,
+                   Suggestion.model_version.like("scalp-live%"))
+            .order_by(desc(PaperTrade.trade_date))).all()
+    stats: dict[tuple[str, str], list[float]] = {}
+    for sym, setup, net in rows:
+        bucket = stats.setdefault((sym, setup), [])
+        if len(bucket) < 15:
+            bucket.append(float(net))
+    return stats
+
+
+def day_bias(live_bars: dict[str, pd.DataFrame], opens: dict[str, float]) -> str:
+    """Session breadth: share of symbols trading above their day open.
+    >=0.6 -> long-only, <=0.4 -> short-only, else both."""
+    above = [1 for sym, op in opens.items()
+             if sym in live_bars and len(live_bars[sym]) and live_bars[sym].iloc[-1]["close"] > op]
+    breadth = len(above) / len(opens) if opens else 0.5
+    return "long" if breadth >= 0.6 else ("short" if breadth <= 0.4 else "both")
+
+
 def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], atrs: dict[str, float],
                 opens: dict[str, float], calc, notional: float, max_open: int, cutoff: str,
-                diag_out: dict | None = None) -> list[dict]:
+                diag_out: dict | None = None, bias: str = "both", throttle_min: int = 8) -> list[dict]:
     """Create scalp paper trades from live signals. live_bars: {sym: today's 5m df}.
 
     diag_out, when provided, is filled with per-run diagnostics: how many raw signals each
@@ -99,9 +127,11 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
             select(Suggestion.symbol, Suggestion.setup).where(Suggestion.run_mode == "live",
                                                             Suggestion.trade_date == day))}
     created, slots = [], max_open - len(open_n)
+    stats = _closed_scalp_stats(day)
     if diag_out is not None:
         diag_out.setdefault("filtered", {})
         diag_out["open_positions"] = len(open_n)
+        diag_out["bias"] = bias
     for sym, bars in live_bars.items():
         if slots <= 0:
             break
@@ -116,6 +146,18 @@ def take_scalps(day: date, now: datetime, live_bars: dict[str, pd.DataFrame], at
         for sig in sigs:
             if slots <= 0:
                 break
+            if bias != "both" and ((bias == "long" and sig["side"] != "buy")
+                                   or (bias == "short" and sig["side"] != "sell")):
+                if diag_out is not None:
+                    diag_out["filtered"]["regime_bias"] = \
+                        diag_out["filtered"].get("regime_bias", 0) + 1
+                continue
+            recent = stats.get((sym, sig["setup"]), [])
+            if len(recent) >= throttle_min and sum(recent) < 0:
+                if diag_out is not None:
+                    diag_out["filtered"]["learned_throttle"] = \
+                        diag_out["filtered"].get("learned_throttle", 0) + 1
+                continue
             if (sym, sig["setup"]) in done:
                 if diag_out is not None:
                     diag_out["filtered"]["already_done"] = \

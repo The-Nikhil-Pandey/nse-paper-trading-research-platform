@@ -23,7 +23,7 @@ from pt.calendar.trading import IST, UTC, get_calendar
 from pt.config import get_settings
 from pt.costs.base import CostCalculator
 from pt.db.engine import session_scope
-from pt.db.models import PaperTrade, Suggestion, TradeEvent
+from pt.db.models import CandidateOutcome, PaperTrade, Suggestion, TradeEvent
 from pt.evaluation.forward import execution_protocol
 from pt.paper.pnl import trade_pnl
 
@@ -47,6 +47,7 @@ class OpenPos:
     scalp: bool
     valid_from: datetime
     valid_until: datetime
+    candidate_id: int | None = None
 
 
 @dataclass
@@ -76,7 +77,8 @@ class TickWatcher:
                 status=pt.status, entry=float(sg.entry), target=float(sg.target),
                 stop=float(sg.stop), qty=pt.qty,
                 scalp=(sg.model_version or "").startswith(SCALP_VERSION_PREFIX),
-                valid_from=sg.valid_from, valid_until=sg.valid_until)
+                valid_from=sg.valid_from, valid_until=sg.valid_until,
+                candidate_id=getattr(sg, "candidate_id", None))
         for pid in list(self.positions):
             if pid not in seen:
                 del self.positions[pid]
@@ -183,5 +185,12 @@ class TickWatcher:
                                                 price=p.exit_fill,
                                                 details={"fill": "tick-ltp-v1",
                                                          "net": round(p.net, 2)}))
+            if pos.candidate_id is not None:
+                s.execute(insert(CandidateOutcome).prefix_with("IGNORE").values(
+                    candidate_id=pos.candidate_id, triggered=True, exit_reason=reason,
+                    win=p.net > 0, ambiguous=False, resolution="tick", note=None,
+                    entry_ts=None, entry_price=pos.entry,
+                    exit_ts=ts.astimezone(UTC).replace(tzinfo=None), exit_price=price,
+                    gross=p.gross, costs=p.costs.total, net=p.net))
             self.positions.pop(pos.trade_id, None)
             return True

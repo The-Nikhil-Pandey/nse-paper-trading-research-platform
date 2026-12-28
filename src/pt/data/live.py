@@ -105,6 +105,52 @@ def live_providers():
     return (primary, yf) if primary is not yf else (yf,)
 
 
+def _tick_frames(day: date, now: datetime, cal: TradingCalendar) -> dict[str, pd.DataFrame]:
+    """Today's candles aggregated from websocket ticks (live_tick_bars.json), completed buckets only.
+    Tick count stands in for volume. Returns {} when the snapshot is missing/stale/disconnected."""
+    snap = read_snapshot(snapshot_path("tick_bars"))
+    if snap.get("connected") is not True or not isinstance(snap.get("bars"), dict):
+        return {}
+    open_ts, close_ts = pd.Timestamp(cal.session_open(day)), pd.Timestamp(cal.session_close(day))
+    cutoff = min(pd.Timestamp(now), close_ts).timestamp()
+    out = {}
+    for sym, bars in snap["bars"].items():
+        rows = []
+        for b in bars:
+            try:
+                t = float(b["ts"])
+                o, h, lo, c, n = (float(b[k]) for k in ("o", "h", "l", "c", "n"))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if t < open_ts.timestamp() or t + 300 > cutoff or not all(
+                    math.isfinite(x) and x > 0 for x in (o, h, lo, c)):
+                continue
+            rows.append({"ts": pd.Timestamp(t, unit="s", tz="UTC"), "open": o, "high": h,
+                         "low": lo, "close": c, "volume": max(int(n), 0)})
+        if rows:
+            out[sym] = pd.DataFrame(rows).sort_values("ts").reset_index(drop=True)
+    return out
+
+
+def _merge_tick_bars(frame: pd.DataFrame, tick: pd.DataFrame | None, day: date,
+                     cal: TradingCalendar) -> pd.DataFrame:
+    """Extend provider bars with tick-built buckets for any 5m slots the provider lacks.
+    Contiguity enforced: extension stops at the first slot missing from the tick source."""
+    if tick is None or tick.empty:
+        return frame
+    cursor = (frame["ts"].iloc[-1] + pd.Timedelta(minutes=5)) if len(frame) \
+        else pd.Timestamp(cal.session_open(day))
+    have = {r["ts"]: r for _, r in tick.iterrows()}
+    extra = []
+    while cursor in have:
+        extra.append(have[cursor])
+        cursor += pd.Timedelta(minutes=5)
+    if not extra:
+        return frame
+    add = pd.DataFrame(extra)[["ts", "open", "high", "low", "close", "volume"]]
+    return pd.concat([frame, add], ignore_index=True).sort_values("ts").reset_index(drop=True)
+
+
 def today_bars(day: date, now: datetime, cal: TradingCalendar, symbols: list, path: Path | None = None,
                providers: tuple | None = None) -> tuple[dict[str, pd.DataFrame], dict]:
     path = path or snapshot_path("candles")
@@ -154,5 +200,19 @@ def today_bars(day: date, now: datetime, cal: TradingCalendar, symbols: list, pa
         if symbol.code not in output:
             diagnostics[symbol.code] = {"blocked": failures or ["no usable live data"]}
             log.warning("live data blocked for %s: %s", symbol.code, diagnostics[symbol.code])
+    tick = _tick_frames(day, now, cal)
+    for symbol in symbols:
+        tf = tick.get(symbol.code)
+        if tf is None:
+            continue
+        merged = _merge_tick_bars(output.get(symbol.code, pd.DataFrame(
+            columns=["ts", "open", "high", "low", "close", "volume"])), tf, day, cal)
+        if len(merged) > len(output.get(symbol.code, [])):
+            output[symbol.code] = merged
+            d = diagnostics.setdefault(symbol.code, {})
+            d["tick_bars"] = True
+            d.pop("blocked", None)
+            d["source"] = d.get("source") or "tick"
+            d["latest_bar"] = merged.iloc[-1]["ts"].isoformat()
     write_snapshot(path, state)
     return output, diagnostics
