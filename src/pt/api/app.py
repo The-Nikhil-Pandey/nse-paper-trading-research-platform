@@ -181,6 +181,48 @@ def ping():
     return {"ok": True}
 
 
+# ---- F&O subsystem (separate DB, paper-only) --------------------------------
+@app.get("/api/fno/overview")
+def fno_overview(_: str = Depends(user)):
+    from pt.fno import queries as fq
+    return _json(fq.overview(date.today()))
+
+
+@app.get("/api/fno/trades")
+def fno_trades(start: date | None = None, end: date | None = None, _: str = Depends(user)):
+    from pt.fno import queries as fq
+    return _json(fq.trades(start, end))
+
+
+@app.websocket("/ws/fno/live")
+async def ws_fno_live(ws: WebSocket):
+    """F&O stream: futures LTPs + tick candles + open positions (positions refresh on change)."""
+    if not _verify(ws.cookies.get(COOKIE)):
+        await ws.close(code=4401)
+        return
+    await ws.accept()
+    from pt.fno import queries as fq
+    qpath, bpath = snapshot_path("fno_quotes"), snapshot_path("fno_tick_bars")
+    last_snap, last_pos, last_pos_at = None, None, 0.0
+    try:
+        while True:
+            q, b = read_snapshot(qpath), read_snapshot(bpath)
+            snap = {"connected": q.get("connected"), "quotes": q.get("quotes", {}),
+                    "bars": b.get("bars", {})}
+            if snap != last_snap:
+                last_snap = snap
+                await ws.send_json({**snap, "positions": last_pos or []})
+            if asyncio.get_event_loop().time() - last_pos_at > 5:
+                try:
+                    last_pos = fq.live_mtm()["positions"]
+                    last_pos_at = asyncio.get_event_loop().time()
+                except Exception:
+                    pass
+            await asyncio.sleep(1)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+
+
 @app.websocket("/ws/quotes")
 async def ws_quotes(ws: WebSocket):
     """Streams the live LTP snapshot (~1s) to dashboard clients. Read-only; cookie-authed."""

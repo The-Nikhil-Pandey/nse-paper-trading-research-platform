@@ -55,15 +55,18 @@ EOF
 done < "$APP/deploy/systemd/timers.txt"
 install -m 644 "$APP/deploy/systemd/pt-api.service" /etc/systemd/system/
 install -m 644 "$APP/deploy/systemd/pt-feed.service" /etc/systemd/system/
-for unit in intraday health; do
+install -m 644 "$APP/deploy/systemd/pt-fno-feed.service" /etc/systemd/system/
+for unit in intraday health fno-scan; do
   install -d -m 755 "/etc/systemd/system/pt-job@$unit.service.d"
   install -m 644 "$APP/deploy/systemd/pt-job@$unit.service.d/override.conf" "/etc/systemd/system/pt-job@$unit.service.d/"
 done
 systemctl daemon-reload
-systemctl reset-failed 'pt-job@*' 'pt-feed.service' 2>/dev/null || true
-for t in premarket open intraday postmarket backup health; do systemctl enable --now "pt-$t.timer"; done
+systemctl reset-failed 'pt-job@*' 'pt-feed.service' 'pt-fno-feed.service' 2>/dev/null || true
+for t in premarket open intraday postmarket backup health fno-scan; do systemctl enable --now "pt-$t.timer"; done
 systemctl enable --now pt-feed.service
 systemctl restart pt-feed.service
+systemctl enable --now pt-fno-feed.service
+systemctl restart pt-fno-feed.service
 systemctl enable --now pt-api.service
 systemctl restart pt-api.service
 

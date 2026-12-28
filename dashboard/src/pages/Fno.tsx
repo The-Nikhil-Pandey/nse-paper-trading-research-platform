@@ -1,0 +1,173 @@
+import { Activity, CandlestickChart, IndianRupee } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import CandleChart from "../components/CandleChart";
+import { Badge, Card, Empty, ErrorBox, Loading, PageHeader, Segmented, Stat } from "../components/ui";
+import { useApi } from "../lib/api";
+import { dateFmt, inr, pct, px, pnlClass } from "../lib/format";
+
+interface FnoQ { exchange_ts: number; received_ts: number; price: number; }
+interface Bucket { ts: number; o: number; h: number; l: number; c: number; n: number; }
+
+const TFS = [{ v: "1", label: "1m" }, { v: "5", label: "5m" }, { v: "15", label: "15m" }, { v: "30", label: "30m" }, { v: "60", label: "60m" }];
+const IST_OFFSET = 5.5 * 3600;
+const SESSION_OPEN_IST = 9 * 3600 + 15 * 60;
+
+function useFnoLive() {
+  const [st, setSt] = useState<{ connected: boolean; quotes: Record<string, FnoQ>; bars: Record<string, Bucket[]>; positions: any[] }>
+    ({ connected: false, quotes: {}, bars: {}, positions: [] });
+  const wsRef = useRef<WebSocket | null>(null);
+  useEffect(() => {
+    let stopped = false, retry: ReturnType<typeof setTimeout> | null = null;
+    const open = () => {
+      const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/fno/live`);
+      wsRef.current = ws;
+      ws.onmessage = (e) => {
+        try {
+          const d = JSON.parse(e.data);
+          setSt((p) => ({ connected: !!d.connected, quotes: d.quotes ?? {}, bars: d.bars ?? p.bars,
+                          positions: d.positions ?? p.positions }));
+        } catch { /* ignore */ }
+      };
+      ws.onclose = () => { setSt((p) => ({ ...p, connected: false })); if (!stopped) retry = setTimeout(open, 3000); };
+      ws.onerror = () => ws.close();
+    };
+    open();
+    return () => { stopped = true; if (retry) clearTimeout(retry); wsRef.current?.close(); };
+  }, []);
+  return st;
+}
+
+function aggregate(candles: any[], tfMin: number) {
+  const tf = tfMin * 60;
+  const slots = new Map<number, any>();
+  for (const c of candles) {
+    const rel = ((c.time - SESSION_OPEN_IST) % 86400 + 86400) % 86400;
+    const bucket = c.time - (rel % tf);
+    const s = slots.get(bucket);
+    if (s) { s.high = Math.max(s.high, c.high); s.low = Math.min(s.low, c.low); s.close = c.close; }
+    else slots.set(bucket, { time: bucket, open: c.open, high: c.high, low: c.low, close: c.close });
+  }
+  return [...slots.values()].sort((a, b) => a.time - b.time);
+}
+
+export default function Fno() {
+  const ov = useApi<any>("/api/fno/overview", { modeAware: false, refetch: 60_000 });
+  const tr = useApi<any[]>("/api/fno/trades", { modeAware: false, refetch: 60_000 });
+  const live = useFnoLive();
+  const contracts = Object.keys(live.bars).sort();
+  const [sym, setSym] = useState("");
+  const [tf, setTf] = useState("5");
+  const active = sym || contracts[0] || "";
+
+  const candles = useMemo(() => aggregate(
+    (live.bars[active] ?? []).map((b) => ({ time: b.ts + IST_OFFSET, open: b.o, high: b.h, low: b.l, close: b.c })),
+    Number(tf)), [live.bars, active, tf]);
+
+  if (ov.isLoading) return <div className="grid gap-4 md:grid-cols-3"><Loading /><Loading /><Loading /></div>;
+  if (ov.error) return <ErrorBox error={ov.error} />;
+  const d = ov.data;
+
+  const mtm = (t: any) => {
+    const q = live.quotes[t.contract]?.price;
+    if (q == null || t.entry_price == null) return null;
+    return (t.side === "buy" ? 1 : -1) * (q - t.entry_price) * t.qty_units;
+  };
+  const openRows = (live.positions.length ? live.positions : (tr.data ?? []).filter((t) => t.status === "entered" || t.status === "waiting"))
+    .map((t) => ({ t, ltp: live.quotes[t.contract]?.price, m: mtm(t) }));
+  const totalMtm = openRows.reduce((s, r) => s + (r.m ?? 0), 0);
+
+  return (
+    <>
+      <PageHeader title="F&O scalping · futures" subtitle="Separate paper engine on the futures tick feed: ORB + VWAP setups, tick exits, margin-aware lot sizing. No real orders.">
+        <Badge tone={live.connected ? "emerald" : "zinc"} dot={live.connected}>{live.connected ? "F&O feed live" : "feed offline"}</Badge>
+      </PageHeader>
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Stat label="Today" icon={<IndianRupee className="h-4 w-4" />} value={<span className={pnlClass(d.period_pnl?.today)}>{inr(d.period_pnl?.today, true)}</span>}
+          sub={`${d.today?.trades ?? 0} closed · ${d.today?.wins ?? 0} win · ${d.today?.open ?? 0} open · ${d.today?.waiting ?? 0} waiting`} />
+        <Stat label="This week" icon={<IndianRupee className="h-4 w-4" />} value={<span className={pnlClass(d.period_pnl?.week)}>{inr(d.period_pnl?.week, true)}</span>} />
+        <Stat label="This month" icon={<IndianRupee className="h-4 w-4" />} value={<span className={pnlClass(d.period_pnl?.month)}>{inr(d.period_pnl?.month, true)}</span>} />
+        <Stat label="Total F&O P&L" icon={<IndianRupee className="h-4 w-4" />} value={<span className={pnlClass(d.total?.net)}>{inr(d.total?.net, true)}</span>}
+          sub={`${d.total?.trades ?? 0} trades · win rate ${d.total?.win_rate != null ? pct(d.total.win_rate) : "—"}`} />
+      </div>
+
+      {openRows.length > 0 && (
+        <div className="mt-4">
+          <Card title={<span className="flex items-center gap-2"><Activity className="h-4 w-4 text-emerald-500" />Live F&O positions
+            <span className={`num text-sm font-semibold ${pnlClass(totalMtm)}`}>{inr(totalMtm, true)}</span></span>}
+            hint="Marked to futures LTP every second, before remaining exit costs.">
+            <div className="overflow-x-auto">
+              <table className="table-x">
+                <thead><tr><th>Contract</th><th>Side</th><th>Status</th><th>Lots</th><th>Entry</th><th>LTP</th><th>To target</th><th>To stop</th><th>MTM</th></tr></thead>
+                <tbody>
+                  {openRows.map(({ t, ltp, m }) => {
+                    const dir = t.side === "buy" ? 1 : -1;
+                    const toT = ltp != null && t.target ? (t.target - ltp) / ltp * 100 * dir : null;
+                    const toS = ltp != null && t.stop ? (ltp - t.stop) / ltp * 100 * dir : null;
+                    return (
+                      <tr key={t.id}>
+                        <td className="font-medium">{t.contract}<div className="text-[10px] text-slate-500">{t.underlying} · {t.setup}</div></td>
+                        <td className={t.side === "buy" ? "text-emerald-500" : "text-rose-500"}>{t.side.toUpperCase()}</td>
+                        <td className="text-slate-500">{t.status === "entered" ? "Open" : "Waiting"}</td>
+                        <td className="num">{t.qty_lots}×{t.lot_size ?? "?"}</td>
+                        <td className="num">{t.entry_price != null ? px(t.entry_price) : px(t.entry)}</td>
+                        <td className="num">{ltp != null ? px(ltp) : "—"}</td>
+                        <td className="num text-emerald-500">{toT != null ? `${toT.toFixed(2)}%` : "—"}</td>
+                        <td className="num text-rose-500">{toS != null ? `${toS.toFixed(2)}%` : "—"}</td>
+                        <td className={`num font-medium ${m != null ? pnlClass(m) : ""}`}>{m != null ? inr(m, true) : "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      <div className="mt-6 grid gap-6 xl:grid-cols-5">
+        <Card className="xl:col-span-3" title={<span className="flex items-center gap-3"><CandlestickChart className="h-4 w-4" />{active || "contract"} · live</span>}
+          hint="1-minute buckets built from futures ticks, aggregated to the selected timeframe; the last candle is still forming.">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <select className="input w-auto" value={active} onChange={(e) => setSym(e.target.value)}>
+              {contracts.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+            <Segmented value={tf} onChange={setTf} options={TFS.map((t) => ({ value: t.v, label: t.label }))} />
+          </div>
+          {candles.length ? <CandleChart data={candles} intraday height={420} />
+            : <Empty title="No ticks yet">Live candles appear when the F&O feed streams (market hours).</Empty>}
+        </Card>
+
+        <div className="space-y-4 xl:col-span-2">
+          <Card title="Setup scoreboard" hint="All-time per-setup results — throttling uses these.">
+            {(d.by_setup ?? []).length ? (
+              <table className="table-x">
+                <thead><tr><th>Setup</th><th>N</th><th>Wins</th><th>Net</th></tr></thead>
+                <tbody>{d.by_setup.map((r: any) => (
+                  <tr key={r.setup}><td>{r.setup}</td><td className="num">{r.n}</td>
+                    <td className="num">{r.wins}</td><td className={`num ${pnlClass(r.net)}`}>{inr(r.net, true)}</td></tr>))}
+                </tbody>
+              </table>
+            ) : <Empty title="No closed F&O trades" />}
+          </Card>
+          <Card title="F&O trade log" hint="Latest first.">
+            <div className="overflow-x-auto">
+              <table className="table-x">
+                <thead><tr><th>Date</th><th>Contract</th><th>Side</th><th>Status</th><th>Net</th></tr></thead>
+                <tbody>{(tr.data ?? []).slice(0, 15).map((t: any) => (
+                  <tr key={t.id}>
+                    <td className="whitespace-nowrap">{dateFmt(t.trade_date)}</td>
+                    <td className="font-medium">{t.contract}</td>
+                    <td className={t.side === "buy" ? "text-emerald-500" : "text-rose-500"}>{t.side.toUpperCase()}</td>
+                    <td className="text-slate-500">{t.status}</td>
+                    <td className={`num ${pnlClass(t.net)}`}>{t.net != null ? inr(t.net, true) : "—"}</td>
+                  </tr>))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      </div>
+    </>
+  );
+}

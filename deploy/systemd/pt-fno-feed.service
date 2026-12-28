@@ -1,0 +1,26 @@
+[Unit]
+Description=Paper-trading F&O futures quote stream (data only)
+After=network-online.target
+Wants=network-online.target
+OnFailure=pt-failure-alert@%n.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=ptapp
+Group=ptapp
+WorkingDirectory=/opt/paper-trading/app
+ExecStart=/opt/paper-trading/app/.venv/bin/pt job fno-feed
+Restart=always
+RestartSec=60
+MemoryHigh=256M
+MemoryMax=384M
+CPUQuota=25%
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/paper-trading /var/log/paper-trading
+
+[Install]
+WantedBy=multi-user.target

@@ -8,6 +8,7 @@ import { AuthError } from "./lib/api";
 import { AppState } from "./lib/state";
 import Accuracy from "./pages/Accuracy";
 import Charts from "./pages/Charts";
+import Fno from "./pages/Fno";
 import Login from "./pages/Login";
 import Mistakes from "./pages/Mistakes";
 import Models from "./pages/Models";
@@ -38,6 +39,7 @@ createRoot(document.getElementById("root")!).render(
               <Route index element={<Overview />} />
               <Route path="suggestions" element={<Suggestions />} />
               <Route path="charts" element={<Charts />} />
+              <Route path="fno" element={<Fno />} />
               <Route path="trades" element={<Trades />} />
               <Route path="performance" element={<Performance />} />
               <Route path="accuracy" element={<Accuracy />} />

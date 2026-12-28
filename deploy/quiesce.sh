@@ -4,7 +4,7 @@
 # Usage (root): WAIT_SECONDS=900 bash quiesce.sh
 set -euo pipefail
 
-TIMERS="pt-premarket.timer pt-open.timer pt-intraday.timer pt-postmarket.timer pt-backup.timer pt-health.timer"
+TIMERS="pt-premarket.timer pt-open.timer pt-intraday.timer pt-postmarket.timer pt-backup.timer pt-health.timer pt-fno-scan.timer"
 WAIT_SECONDS=${WAIT_SECONDS:-900}
 
 existing=""
@@ -27,7 +27,7 @@ while [ -n "$(running)" ]; do
   sleep 15
 done
 
-for s in pt-feed.service pt-api.service; do
+for s in pt-feed.service pt-fno-feed.service pt-api.service; do
   systemctl cat "$s" &>/dev/null && systemctl stop "$s"
 done
 echo "quiesced: timers stopped, no pt-job running, feed/api stopped"

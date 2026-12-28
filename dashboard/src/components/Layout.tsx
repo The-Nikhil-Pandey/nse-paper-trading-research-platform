@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
   Activity, BarChart3, Bot, BrainCircuit, CandlestickChart, Gauge, LayoutDashboard, ListChecks, LogOut, Menu, Moon,
-  ScrollText, ShieldCheck, Sun, Target, TriangleAlert, X,
+  ScrollText, ShieldCheck, Sun, Target, TriangleAlert, X, Zap,
 } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router";
@@ -15,6 +15,7 @@ const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/suggestions", label: "Today's suggestions", icon: Target },
   { to: "/charts", label: "Charts", icon: CandlestickChart },
+  { to: "/fno", label: "F&O scalping", icon: Zap },
   { to: "/trades", label: "Trade log", icon: ScrollText },
   { to: "/performance", label: "Performance", icon: BarChart3 },
   { to: "/accuracy", label: "Accuracy & calibration", icon: Gauge },
