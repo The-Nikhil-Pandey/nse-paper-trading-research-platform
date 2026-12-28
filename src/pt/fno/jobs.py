@@ -1,0 +1,98 @@
+"""F&O scan job — every minute during the session: rebuild 5m tick candles,
+compute regime bias, generate scalp signals, persist waiting trades.
+Runs via systemd pt-job@fno-scan.timer; idempotent per minute.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, select
+
+from pt.calendar.trading import IST, get_calendar
+from pt.data.live import read_snapshot, snapshot_path
+from pt.fno.config import get_fno_settings
+from pt.fno.instruments import cached_contracts
+from pt.fno.models import FnoSignal, FnoTrade, fno_session
+from pt.fno.strategy import PROB, regime_bias, signal_for
+from pt.fno.tickbars import fno_bars_5m
+from pt.fno.watcher import throttled
+
+log = logging.getLogger(__name__)
+
+
+def scan(now: datetime | None = None) -> dict:
+    cfg = get_fno_settings()
+    cal = get_calendar()
+    now = now or datetime.now(IST)
+    day = now.date()
+    diag: dict = {"bias": None, "signals": {}, "skipped": {}, "open_positions": 0}
+    if not cal.is_trading_day(day) or now < cal.session_open(day) or now.time() >= (
+            datetime.strptime(cfg.paper.square_off, "%H:%M").time()):
+        return {"status": "off_session", **diag}
+
+    if cfg.paper.require_live_quotes:
+        snap = read_snapshot(snapshot_path("fno_quotes"))
+        if snap.get("connected") is not True:
+            return {"status": "feed_down", **diag}
+
+    contracts = cached_contracts(day)
+    frames = fno_bars_5m(day, now, cal)
+    bias = regime_bias(frames, cfg)
+    diag["bias"] = bias
+
+    with fno_session() as s:
+        open_pos = s.execute(select(func.count(FnoTrade.id)).where(
+            FnoTrade.trade_date == day, FnoTrade.status == "entered")).scalar() or 0
+        waiting = s.execute(select(func.count(FnoTrade.id)).where(
+            FnoTrade.trade_date == day, FnoTrade.status == "waiting")).scalar() or 0
+        diag["open_positions"] = open_pos
+        capacity = cfg.paper.max_open - open_pos - waiting
+        busy = set(s.execute(select(FnoTrade.underlying).where(
+            FnoTrade.trade_date == day, FnoTrade.status.in_(["waiting", "entered"]))).scalars().all())
+        done = {(t.underlying, t.setup) for t in s.execute(
+            select(FnoTrade).where(FnoTrade.trade_date == day)).scalars().all()}
+
+        created = []
+        for code, contract in contracts.items():
+            if capacity <= 0:
+                break
+            frame = frames.get(contract.contract)
+            if frame is None:
+                diag["skipped"][code] = "no tick candles"
+                continue
+            if code in busy:
+                diag["skipped"][code] = "position busy"
+                continue
+            sig = signal_for(frame, contract, cfg, bias)
+            diag["signals"][code] = int(sig is not None)
+            if not sig:
+                continue
+            if (code, sig.setup) in done:
+                diag["skipped"][code] = "setup already done today"
+                continue
+            if throttled(s, code, sig.setup, now):
+                diag["skipped"][code] = "learned throttle"
+                continue
+            naive = now.replace(tzinfo=None)
+            row = FnoSignal(trade_date=day, underlying=code, contract=contract.contract,
+                            token=contract.token, expiry=contract.expiry, lot_size=contract.lot_size,
+                            side=sig.side, setup=sig.setup, entry=sig.entry, target=sig.target,
+                            stop=sig.stop, rr=float(sig.reason.split("=")[-1]),
+                            qty_lots=sig.qty_lots, qty_units=sig.qty_units, probability=PROB,
+                            ev_net=sig.ev_net, features={"reason": sig.reason, "bias": bias,
+                                                         "expiry": contract.expiry},
+                            valid_from=naive, valid_until=naive + timedelta(minutes=15),
+                            frozen_at=naive)
+            s.add(row)
+            s.flush()
+            s.add(FnoTrade(signal_id=row.id, trade_date=day, underlying=code,
+                           contract=contract.contract, token=contract.token, side=sig.side,
+                           setup=sig.setup, qty_units=sig.qty_units, qty_lots=sig.qty_lots,
+                           status="waiting", created_at=naive))
+            created.append({"underlying": code, "setup": sig.setup, "side": sig.side,
+                            "entry": sig.entry, "lots": sig.qty_lots})
+            busy.add(code)
+            capacity -= 1
+    diag["created"] = created
+    return {"status": "ok", **diag}

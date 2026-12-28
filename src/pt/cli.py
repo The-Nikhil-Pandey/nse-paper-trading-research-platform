@@ -157,6 +157,26 @@ def job_feed() -> None:
     run_feed()
 
 
+@job_app.command("fno-feed")
+def job_fno_feed() -> None:
+    from pt.fno.feed import run_fno_feed
+    run_fno_feed()
+
+
+@job_app.command("fno-scan")
+def job_fno_scan() -> None:
+    """Every minute in market hours: F&O scalp signals from tick candles."""
+    from pt.fno.jobs import scan
+    _echo(scan())
+
+
+@db_app.command("fno-init")
+def db_fno_init() -> None:
+    """Create the F&O database + tables (idempotent, uses DB_ADMIN_*)."""
+    from pt.fno.models import init_fno_db
+    typer.echo(f"fno database ready: {init_fno_db()}")
+
+
 @job_app.command("intraday")
 def job_intraday() -> None:
     """Every 5 min in market hours: advance live paper trades."""

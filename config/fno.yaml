@@ -1,0 +1,62 @@
+# F&O paper-trading subsystem — fully separate from the equity engine.
+# Own database, own feed, own trades. Paper-only: no order execution code exists.
+
+db_name: paper_trading_fo            # separate MySQL database on the same server
+
+underlyings:
+  indices:                           # index futures (FUTIDX on NFO)
+    - {code: NIFTY,     scrip: NIFTY}
+    - {code: BANKNIFTY, scrip: BANKNIFTY}
+    - {code: FINNIFTY,  scrip: FINNIFTY}
+  stocks:                            # single-stock futures (FUTSTK on NFO) — most liquid
+    - {code: RELIANCE,   scrip: RELIANCE}
+    - {code: HDFCBANK,   scrip: HDFCBANK}
+    - {code: ICICIBANK,  scrip: ICICIBANK}
+    - {code: SBIN,       scrip: SBIN}
+    - {code: AXISBANK,   scrip: AXISBANK}
+    - {code: KOTAKBANK,  scrip: KOTAKBANK}
+    - {code: BAJFINANCE, scrip: BAJFINANCE}
+    - {code: INFY,       scrip: INFY}
+    - {code: TCS,        scrip: TCS}
+    - {code: HCLTECH,    scrip: HCLTECH}
+    - {code: LT,         scrip: LT}
+    - {code: TATAMOTORS, scrip: TATAMOTORS}
+    - {code: TATASTEEL,  scrip: TATASTEEL}
+    - {code: HINDALCO,   scrip: HINDALCO}
+    - {code: JSWSTEEL,   scrip: JSWSTEEL}
+    - {code: MARUTI,     scrip: MARUTI}
+    - {code: M&M,        scrip: M&M}
+    - {code: SBILIFE,    scrip: SBILIFE}
+    - {code: TITAN,      scrip: TITAN}
+    - {code: ADANIENT,   scrip: ADANIENT}
+
+paper:
+  capital: 500000                    # total paper margin pool (₹)
+  margin_pct: 0.14                   # conservative SPAN+exposure estimate per contract
+  max_open: 3
+  max_lots_per_trade: 2
+  slippage_pct: 0.0005               # 5 bps per futures leg (deeper than equity ticks)
+  square_off: "15:15"
+  require_live_quotes: true
+  max_quote_age_s: 15
+
+costs:                               # futures round-trip cost model (Angel One, verify)
+  brokerage_flat: 20                 # per executed leg
+  stt_sell_pct: 0.0002               # STT 0.02% on futures sell side
+  txn_pct: 0.0000173                 # NSE futures txn ~0.00173%
+  sebi_pct: 0.000001                 # ₹10 per crore
+  gst_pct: 0.18                      # on brokerage + txn + sebi
+  stamp_buy_pct: 0.00002             # 0.002% buy side
+
+strategy:
+  min_bars: 12                       # completed 5m candles before signalling
+  orb_bars: 6                        # first six 5m candles = opening range
+  vol_surge: 1.5                     # breakout volume >= 1.5x prior average
+  atr_stop: 0.5                      # stop distance in ATR multiples
+  atr_target: 1.0                    # target distance in ATR multiples
+  min_ev: 0                          # expected net must exceed costs
+  regime_long_pct: 0.60              # >=60% underlyings above open -> long only
+  regime_short_pct: 0.40             # <=40% -> short only
+  throttle_lookback: 15              # closed trades per (underlying, setup)
+  throttle_min_n: 5                  # need >=5 samples before throttling
+  expiry_buffer_days: 2              # skip contracts expiring within this window
