@@ -91,6 +91,7 @@ def quote(price, ts=None):
 def test_tick_entry_and_exit(monkeypatch, tmp_path):
     w = _watcher()
     w.waiting[1] = {"trade_id": 1, "contract": "FUT", "side": "buy", "entry": 1000.0,
+                    "target": 1020.0, "stop": 985.0,
                     "valid_from": None, "valid_until": None, "setup": "fno_orb_break"}
     entered = {"n": 0}
     monkeypatch.setattr(w, "_enter", lambda tid, p, n: entered.__setitem__("n", 1) or True)
@@ -101,6 +102,29 @@ def test_tick_entry_and_exit(monkeypatch, tmp_path):
     assert entered["n"] == 0
     w.on_quotes({"FUT": quote(1000.5)}, NOW)                   # touched -> fill
     assert entered["n"] == 1
+
+
+def test_dead_setup_expires_instead_of_late_fill(monkeypatch):
+    """Price already beyond target/stop when the entry would fill -> expire, no fill."""
+    w = _watcher()
+    w.waiting[1] = {"trade_id": 1, "contract": "FUT", "side": "sell", "entry": 1000.0,
+                    "target": 980.0, "stop": 1015.0,
+                    "valid_from": None, "valid_until": None, "setup": "fno_orb_break_dn"}
+    w.waiting[2] = {"trade_id": 2, "contract": "FUT", "side": "sell", "entry": 1000.0,
+                    "target": 980.0, "stop": 1015.0,
+                    "valid_from": None, "valid_until": None, "setup": "fno_orb_break_dn"}
+    w.waiting[3] = {"trade_id": 3, "contract": "FUT", "side": "buy", "entry": 1000.0,
+                    "target": 1020.0, "stop": 985.0,
+                    "valid_from": None, "valid_until": None, "setup": "fno_orb_break"}
+    entered, expired = [], []
+    monkeypatch.setattr(w, "_enter", lambda tid, p, n: entered.append(tid) or True)
+    monkeypatch.setattr(w, "_expire", lambda tid: expired.append(tid))
+    monkeypatch.setattr(w, "refresh", lambda n: None)
+    monkeypatch.setattr(w, "_contract_map", lambda: {})
+
+    w.on_quotes({"FUT": quote(979.0)}, NOW)                    # already past target -> expire
+    assert 1 in expired and 2 in expired and not entered
+    assert 3 in expired                                        # buy blown through stop too
 
 
 def test_tick_target_and_stop(monkeypatch):

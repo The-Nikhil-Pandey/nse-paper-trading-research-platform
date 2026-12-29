@@ -54,7 +54,8 @@ class FnoWatcher:
                              .where(FnoTrade.trade_date == self.day, FnoTrade.status == "waiting")).all()
             for t, sig in wait:
                 self.waiting[t.id] = {"trade_id": t.id, "contract": t.contract, "side": t.side,
-                                      "entry": sig.entry, "valid_from": sig.valid_from,
+                                      "entry": sig.entry, "target": sig.target, "stop": sig.stop,
+                                      "valid_from": sig.valid_from,
                                       "valid_until": sig.valid_until, "setup": t.setup}
         # drop local entries that disappeared from DB (closed by scan job)
         live_ids = set(self.positions) | set(self.waiting)
@@ -88,6 +89,14 @@ class FnoWatcher:
                 self.waiting.pop(tid, None)
                 continue
             ltp = float(q["price"])
+            # The move already completed before our fill — filling here would open
+            # a dead setup (e.g. sell filled below its own target). Expire instead.
+            dead = (ltp >= w["target"] or ltp <= w["stop"]) if w["side"] == "buy" \
+                else (ltp <= w["target"] or ltp >= w["stop"])
+            if dead:
+                self._expire(tid)
+                self.waiting.pop(tid, None)
+                continue
             touched = ltp >= w["entry"] if w["side"] == "buy" else ltp <= w["entry"]
             if not touched:
                 continue
@@ -103,7 +112,7 @@ class FnoWatcher:
         for tid, pos in list(self.positions.items()):
             contract = contract_by_trade.get(tid)
             q = quotes.get(contract) if contract else None
-            if not q or now.timestamp() - float(q["exchange_ts"]) > max_age * 4:
+            if not q or now.timestamp() - float(q["exchange_ts"]) > max_age:
                 continue
             ltp = float(q["price"])
             if squared:
@@ -145,8 +154,14 @@ class FnoWatcher:
 
     def _expire(self, trade_id: int) -> None:
         with fno_session() as s:
-            s.execute(update(FnoTrade).where(FnoTrade.id == trade_id, FnoTrade.status == "waiting")
-                      .values(status="expired"))
+            t = s.get(FnoTrade, trade_id)
+            if not t or t.status != "waiting":
+                return
+            t.status = "expired"
+            s.add(FnoOutcome(signal_id=t.signal_id, trade_id=t.id, trade_date=self.day,
+                             underlying=t.underlying, setup=t.setup, side=t.side,
+                             triggered=False, win=None, exit_reason="expired",
+                             resolved_at=datetime.now().replace(tzinfo=None)))
 
     def _close(self, trade_id: int, pos: OpenPos, price: float, reason: str, now: datetime) -> bool:
         naive = now.replace(tzinfo=None)
