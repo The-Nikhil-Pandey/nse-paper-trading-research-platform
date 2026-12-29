@@ -122,6 +122,24 @@ def test_nightly_registry_is_json_and_only_activates_tomorrow(monkeypatch):
         assert probability(active.artifact, {"setup=good": 1.0}) > 0.6
 
 
+def test_not_ready_model_still_freezes_current_policy_stats(monkeypatch):
+    import pt.fno.ml as ml
+
+    engine = create_engine("sqlite://")
+    FnoBase.metadata.create_all(engine)
+    monkeypatch.setattr(ml, "training_rows", lambda *args: [])
+    with Session(engine) as s:
+        result = train_nightly(s, DAY, datetime(2026, 12, 29, 17, tzinfo=IST), None,
+                               stats={("INFY", "orb"): {"n": 5, "expectancy": -10}})
+        s.commit()
+        snapshot = s.get(FnoModel, result["id"])
+        assert result["status"] == "not_ready"
+        assert snapshot.metrics["context_key"] == ml.context_key(CFG)
+        assert snapshot.metrics["setup_stats"] == [{"underlying": "INFY", "setup": "orb",
+                                                    "n": 5, "expectancy": -10}]
+        assert active_model(s, DAY + timedelta(days=1), CFG) is None
+
+
 def test_training_rows_require_frozen_context_and_eligible_completed_trade():
     from pt.fno.learn import eligible_outcome
     from pt.fno.ml import training_rows
@@ -184,6 +202,8 @@ def test_scan_uses_promoted_gate_and_freezes_fallback_features(monkeypatch):
     monkeypatch.setattr(jobs, "cached_contracts", lambda day: {"INFY": contract})
     frame = pd.DataFrame({"ts": [stamp - timedelta(minutes=5)]})
     monkeypatch.setattr(jobs, "fno_bars_5m", lambda *args: {"FUT": frame})
+    monkeypatch.setattr(jobs, "frame_problem", lambda *args: None)
+    monkeypatch.setattr(jobs, "opening_present", lambda *args: True)
     monkeypatch.setattr(jobs, "regime_bias", lambda *args: "both")
     monkeypatch.setattr(jobs, "signal_for", lambda *args: sig)
     monkeypatch.setattr(jobs, "throttled", lambda *args: False)

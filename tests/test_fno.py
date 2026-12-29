@@ -81,7 +81,8 @@ def test_learning_excludes_dead_entries_without_rewriting_history():
     from sqlalchemy import create_engine, select
     from sqlalchemy.orm import Session
 
-    from pt.fno.learn import eligible_outcome
+    from pt.fno.learn import current_cohort, eligible_outcome
+    from pt.fno.ml import context_key
     from pt.fno.models import FnoBase, FnoOutcome, FnoSignal, FnoTrade
 
     engine = create_engine("sqlite://")
@@ -105,6 +106,10 @@ def test_learning_excludes_dead_entries_without_rewriting_history():
             s.add_all([sig, trade, outcome])
         s.commit()
         assert s.scalars(select(FnoOutcome.trade_id).where(eligible_outcome())).all() == [1]
+        assert s.scalars(select(FnoOutcome.trade_id).where(eligible_outcome(), current_cohort())).all() == []
+        s.get(FnoSignal, 1).features = {"learning": {"context_key": context_key(CFG)}}
+        s.commit()
+        assert s.scalars(select(FnoOutcome.trade_id).where(eligible_outcome(), current_cohort())).all() == [1]
         assert len(s.scalars(select(FnoTrade)).all()) == 3
 
 
@@ -213,15 +218,16 @@ def test_expiry_parsing():
 
 def test_fno_bars_5m_needs_full_bucket(tmp_path, monkeypatch):
     bars = {"FUT": [{"ts": OPEN_EPOCH + 60 * i, "o": 100 + i, "h": 101 + i,
-                     "l": 99 + i, "c": 100.5 + i, "n": 4} for i in range(4)]}   # only 4 of 5
-    (tmp_path / "live_fno_tick_bars.json").write_text(
-        '{"connected": true, "bars": ' + __import__("json").dumps(bars) + "}")
+                     "l": 99 + i, "c": 100.5 + i, "n": 4, "partial": False} for i in range(4)]}   # only 4 of 5
+    state = {"connected": True, "bars": bars, "schema": tb.SCHEMA, "day": str(DAY),
+             "observed_until": NOW.timestamp(), "volume_kind": "tick_count"}
+    (tmp_path / "live_fno_tick_bars.json").write_text(__import__("json").dumps(state))
     monkeypatch.setattr(tb, "snapshot_path", lambda name: tmp_path / f"live_{name}.json")
     frames = tb.fno_bars_5m(DAY, NOW, CAL)
     assert frames.get("FUT") is None or len(frames["FUT"]) == 0
 
-    bars["FUT"].append({"ts": OPEN_EPOCH + 240, "o": 104, "h": 105, "l": 103, "c": 104.5, "n": 4})
-    (tmp_path / "live_fno_tick_bars.json").write_text(
-        '{"connected": true, "bars": ' + __import__("json").dumps(bars) + "}")
+    bars["FUT"].append({"ts": OPEN_EPOCH + 240, "o": 104, "h": 105, "l": 103, "c": 104.5,
+                        "n": 4, "partial": False})
+    (tmp_path / "live_fno_tick_bars.json").write_text(__import__("json").dumps(state))
     frames = tb.fno_bars_5m(DAY, NOW, CAL)
     assert len(frames["FUT"]) == 1 and frames["FUT"].iloc[0]["close"] == 104.5

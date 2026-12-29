@@ -57,6 +57,16 @@ def eligible_outcome():
     ).exists()
 
 
+def current_cohort():
+    from pt.fno.config import get_fno_settings
+    from pt.fno.ml import context_key
+
+    return select(FnoSignal.id).where(
+        FnoSignal.id == FnoOutcome.signal_id,
+        FnoSignal.features["learning"]["context_key"].as_string() == context_key(get_fno_settings()),
+    ).exists()
+
+
 def learn(day: date | None = None) -> dict:
     from pt.fno.config import get_fno_settings
     from pt.fno.ml import train_nightly
@@ -68,14 +78,14 @@ def learn(day: date | None = None) -> dict:
         rows = s.execute(select(FnoOutcome.underlying, FnoOutcome.setup, FnoOutcome.net,
                                 FnoOutcome.win)
                          .where(FnoOutcome.triggered.is_(True), FnoOutcome.net.isnot(None),
-                                FnoOutcome.trade_date <= day, eligible_outcome())).all()
+                                FnoOutcome.trade_date <= day, eligible_outcome(), current_cohort())).all()
         stats = compute_stats([(r[0], r[1], float(r[2]), float(r[2]) > 0) for r in rows])
         s.execute(delete(FnoStat).where(FnoStat.asof == day))
         for (underlying, setup), v in stats.items():
             s.add(FnoStat(asof=day, underlying=underlying, setup=setup, n=v["n"],
                           wins=v["wins"], net=v["net"], expectancy=v["expectancy"],
                           updated_at=naive))
-        model_result = train_nightly(s, day, datetime.now(IST), eligible_outcome())
+        model_result = train_nightly(s, day, datetime.now(IST), eligible_outcome(), stats=stats)
         recovery_result = learn_recovery(s, day, datetime.now(IST), get_fno_settings())
     losers = sorted(((f"{u}/{st}", v["expectancy"], v["n"]) for (u, st), v in stats.items()
                      if v["expectancy"] < 0), key=lambda x: x[1])

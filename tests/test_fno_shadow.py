@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 from pt.calendar.trading import IST
 from pt.fno.config import get_fno_settings
 from pt.fno.costs import round_trip
-from pt.fno.ml import context
-from pt.fno.models import FnoBase, FnoModel, FnoOutcome, FnoRecovery, FnoShadow, FnoSignal, FnoStat, FnoTrade
+from pt.fno.ml import context, context_key
+from pt.fno.models import FnoBase, FnoModel, FnoOutcome, FnoRecovery, FnoShadow, FnoSignal, FnoTrade
 from pt.fno.shadow import POLICY, ShadowWatcher, advance, capture, learn_recovery, recovery_evidence, recovery_ready
 
 CFG = get_fno_settings()
@@ -258,6 +258,8 @@ def scan_job(database, monkeypatch):
     monkeypatch.setattr(jobs, "cached_contracts", lambda day: {"INFY": contract})
     frame = pd.DataFrame({"ts": [stamp - timedelta(minutes=5)]})
     monkeypatch.setattr(jobs, "fno_bars_5m", lambda *args: {"FUT": frame})
+    monkeypatch.setattr(jobs, "frame_problem", lambda *args: None)
+    monkeypatch.setattr(jobs, "opening_present", lambda *args: True)
     monkeypatch.setattr(jobs, "regime_bias", lambda *args: "both")
     monkeypatch.setattr(jobs, "signal_for", lambda *args: sig)
     monkeypatch.setattr(jobs, "throttled", lambda *args: False)
@@ -281,13 +283,15 @@ def test_scan_records_blocked_shadow_even_when_capacity_is_full(database, scan_j
 
 def test_probation_never_bypasses_model_and_allows_one_paper_attempt(database, scan_job):
     previous = DAY - timedelta(days=1)
+    metrics = {"context_key": context_key(CFG),
+               "setup_stats": [{"underlying": "INFY", "setup": "orb", "n": 10, "expectancy": -10}]}
     with database() as s:
-        s.add(FnoStat(asof=previous, underlying="INFY", setup="orb", n=10, wins=1,
-                      net=-100, expectancy=-10, updated_at=NOW.replace(tzinfo=None)))
+        s.add(FnoModel(asof=previous, trained_through=None, status="not_ready", artifact={}, metrics=metrics,
+                       created_at=datetime.combine(previous, datetime.min.time())))
         s.add(FnoRecovery(asof=previous, underlying="INFY", setup="orb", approved=True,
                           evidence={"context": context(CFG), "policy": POLICY, "anchor": None},
                           created_at=datetime.combine(previous, datetime.min.time())))
-        s.add(FnoModel(asof=previous, trained_through=previous, status="promoted", metrics={},
+        s.add(FnoModel(asof=previous, trained_through=previous, status="promoted", metrics=metrics,
                        artifact={"context": context(CFG), "weights": {}, "intercept": -10,
                                  "calibration_slope": 1, "calibration_intercept": 0, "threshold": 0.6},
                        created_at=datetime.combine(previous, datetime.min.time())))
@@ -295,7 +299,7 @@ def test_probation_never_bypasses_model_and_allows_one_paper_attempt(database, s
     assert result["created"] == []
     assert result["skipped"]["INFY"] == "model net-positive probability"
     with database() as s:
-        s.delete(s.get(FnoModel, 1))
+        s.delete(s.get(FnoModel, 2))
     result = scan_job.scan(NOW)
     assert result["created"][0]["shadow_probation"] is True
     with database() as s:
@@ -304,6 +308,19 @@ def test_probation_never_bypasses_model_and_allows_one_paper_attempt(database, s
     result = scan_job.scan(NOW + timedelta(minutes=46))
     assert result["created"] == []
     assert result["skipped"]["INFY"] == "probation daily cap"
+
+
+def test_legacy_or_same_day_stat_snapshots_do_not_gate_current_paper_scan(database, scan_job):
+    previous = DAY - timedelta(days=1)
+    stats = [{"underlying": "INFY", "setup": "orb", "n": 10, "expectancy": -10}]
+    with database() as s:
+        s.add(FnoModel(asof=previous, trained_through=None, status="not_ready", artifact={},
+                       metrics={"context_key": "old-policy", "setup_stats": stats},
+                       created_at=datetime.combine(previous, datetime.min.time())))
+        s.add(FnoModel(asof=previous, trained_through=None, status="not_ready", artifact={},
+                       metrics={"context_key": context_key(CFG), "setup_stats": stats},
+                       created_at=NOW.replace(tzinfo=None)))
+    assert len(scan_job.scan(NOW)["created"]) == 1
 
 
 def test_eligible_paper_loss_revokes_approved_recovery(database):
@@ -317,7 +334,8 @@ def test_eligible_paper_loss_revokes_approved_recovery(database):
         assert recovery_ready(s, "INFY", "orb", NOW, CFG)
         s.add(FnoSignal(id=1, trade_date=DAY, underlying="INFY", contract="FUT", token="1", expiry=DAY,
                         lot_size=100, side="buy", setup="orb", entry=1000, target=1020, stop=990, rr=2,
-                        qty_lots=1, qty_units=100, probability=0.55, ev_net=1, frozen_at=stamp, features={}))
+                        qty_lots=1, qty_units=100, probability=0.55, ev_net=1, frozen_at=stamp,
+                        features={"learning": {"context": context(CFG), "context_key": context_key(CFG)}}))
         s.add(FnoTrade(id=1, signal_id=1, trade_date=DAY, underlying="INFY", contract="FUT", token="1",
                        side="buy", setup="orb", qty_units=100, qty_lots=1, status="stop_hit", entry_ts=stamp,
                        exit_ts=stamp, entry_price=1000, exit_price=990, gross=-1000, costs=100, net=-1100,

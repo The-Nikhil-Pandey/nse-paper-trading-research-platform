@@ -6,15 +6,16 @@ import { useApi } from "../lib/api";
 import { dateFmt, inr, pct, px, pnlClass } from "../lib/format";
 
 interface FnoQ { exchange_ts: number; received_ts: number; price: number; }
-interface Bucket { ts: number; o: number; h: number; l: number; c: number; n: number; }
+interface Bucket { ts: number; o: number; h: number; l: number; c: number; n: number; partial?: boolean; }
 
 const TFS = [{ v: "1", label: "1m" }, { v: "5", label: "5m" }, { v: "15", label: "15m" }, { v: "30", label: "30m" }, { v: "60", label: "60m" }];
 const IST_OFFSET = 5.5 * 3600;
 const SESSION_OPEN_IST = 9 * 3600 + 15 * 60;
 
 function useFnoLive() {
-  const [st, setSt] = useState<{ connected: boolean; quotes: Record<string, FnoQ>; bars: Record<string, Bucket[]>; positions: any[] }>
-    ({ connected: false, quotes: {}, bars: {}, positions: [] });
+  const [st, setSt] = useState<{ connected: boolean; quotes: Record<string, FnoQ>; bars: Record<string, Bucket[]>; positions: any[];
+    day: string | null; partialMinutes: number; restored: number }>
+    ({ connected: false, quotes: {}, bars: {}, positions: [], day: null, partialMinutes: 0, restored: 0 });
   const wsRef = useRef<WebSocket | null>(null);
   useEffect(() => {
     let stopped = false, retry: ReturnType<typeof setTimeout> | null = null;
@@ -25,10 +26,11 @@ function useFnoLive() {
         try {
           const d = JSON.parse(e.data);
           setSt((p) => ({ connected: !!d.connected, quotes: d.quotes ?? {}, bars: d.bars ?? p.bars,
-                          positions: d.positions ?? p.positions }));
+                          positions: d.positions ?? p.positions, day: d.day ?? null,
+                          partialMinutes: d.partial_minutes ?? 0, restored: d.restored_buckets ?? 0 }));
         } catch { /* ignore */ }
       };
-      ws.onclose = () => { setSt((p) => ({ ...p, connected: false })); if (!stopped) retry = setTimeout(open, 3000); };
+      ws.onclose = () => { setSt((p) => ({ ...p, connected: false, quotes: {} })); if (!stopped) retry = setTimeout(open, 3000); };
       ws.onerror = () => ws.close();
     };
     open();
@@ -40,14 +42,20 @@ function useFnoLive() {
 function aggregate(candles: any[], tfMin: number) {
   const tf = tfMin * 60;
   const slots = new Map<number, any>();
-  for (const c of candles) {
+  for (const c of [...candles].sort((a, b) => a.time - b.time)) {
     const rel = ((c.time - SESSION_OPEN_IST) % 86400 + 86400) % 86400;
     const bucket = c.time - (rel % tf);
     const s = slots.get(bucket);
-    if (s) { s.high = Math.max(s.high, c.high); s.low = Math.min(s.low, c.low); s.close = c.close; }
-    else slots.set(bucket, { time: bucket, open: c.open, high: c.high, low: c.low, close: c.close });
+    if (s) {
+      s.valid = s.valid && c.time === s.last + 60;
+      s.high = Math.max(s.high, c.high); s.low = Math.min(s.low, c.low); s.close = c.close;
+      s.last = c.time; s.count += 1;
+    } else slots.set(bucket, { time: bucket, open: c.open, high: c.high, low: c.low, close: c.close,
+                              last: c.time, count: 1, valid: c.time === bucket });
   }
-  return [...slots.values()].sort((a, b) => a.time - b.time);
+  const latest = Math.max(...slots.keys());
+  return [...slots.values()].filter((s) => s.valid && (s.time === latest || s.count === tfMin))
+    .map(({ time, open, high, low, close }) => ({ time, open, high, low, close })).sort((a, b) => a.time - b.time);
 }
 
 function TradeLog({ title, day }: { title: string; day?: string }) {
@@ -86,10 +94,10 @@ export default function Fno() {
   const contracts = Object.keys(live.bars).sort();
   const [sym, setSym] = useState("");
   const [tf, setTf] = useState("5");
-  const active = sym || contracts[0] || "";
+  const active = contracts.includes(sym) ? sym : contracts[0] || "";
 
   const candles = useMemo(() => aggregate(
-    (live.bars[active] ?? []).map((b) => ({ time: b.ts + IST_OFFSET, open: b.o, high: b.h, low: b.l, close: b.c })),
+    (live.bars[active] ?? []).filter((b) => !b.partial).map((b) => ({ time: b.ts + IST_OFFSET, open: b.o, high: b.h, low: b.l, close: b.c })),
     Number(tf)), [live.bars, active, tf]);
 
   if (ov.isLoading) return <div className="grid gap-4 md:grid-cols-3"><Loading /><Loading /><Loading /></div>;
@@ -98,7 +106,7 @@ export default function Fno() {
 
   const mtm = (t: any) => {
     const q = live.quotes[t.contract]?.price;
-    if (q == null || t.entry_price == null) return null;
+    if (!live.connected || q == null || t.entry_price == null) return null;
     return (t.side === "buy" ? 1 : -1) * (q - t.entry_price) * t.qty_units;
   };
   const openRows = (live.positions.length ? live.positions : (tr.data ?? []).filter((t) => t.status === "entered" || t.status === "waiting"))
@@ -121,9 +129,10 @@ export default function Fno() {
       </div>
 
       {d.evidence && <div className="mt-3 text-xs text-slate-500">
-        Recorded P&L above retains all history. Learning-eligible closed trades: {d.evidence.trades}
+        Recorded P&L above retains all history. Timing/accounting-eligible closed trades: {d.evidence.trades}
         {" · "}net {inr(d.evidence.net, true)} · excluded closed trades: {d.evidence.excluded_closed}.
-        Eligibility is not proof of executable profitability.
+        {" "}Current policy cohort: {d.evidence.current_cohort?.trades ?? 0} trades;
+        learning applies additional feature/session checks. Eligibility is not proof of executable profitability.
       </div>}
 
       {d.learning && <div className="mt-3 text-xs text-slate-500">
@@ -168,8 +177,8 @@ export default function Fno() {
       )}
 
       <div className="mt-6 grid gap-6 xl:grid-cols-5">
-        <Card className="xl:col-span-3" title={<span className="flex items-center gap-3"><CandlestickChart className="h-4 w-4" />{active || "contract"} · live</span>}
-          hint="1-minute buckets built from futures ticks, aggregated to the selected timeframe; the last candle is still forming.">
+        <Card className="xl:col-span-3" title={<span className="flex items-center gap-3"><CandlestickChart className="h-4 w-4" />{active || "contract"} · {live.day ? dateFmt(live.day) : "no session"} · {live.connected ? "live" : "saved"}</span>}
+          hint={`Saved observed candles survive reconnects. Restored 1m buckets (all contracts): ${live.restored}; known feed-gap minutes: ${live.partialMinutes}. Incomplete/gapped buckets are omitted, not filled with invented prices. Volume weights are tick-frequency proxies, not exchange volume.`}>
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <select className="input w-auto" value={active} onChange={(e) => setSym(e.target.value)}>
               {contracts.map((c) => <option key={c} value={c}>{c}</option>)}

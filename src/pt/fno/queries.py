@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from sqlalchemy import desc, func, select
 
 from pt.fno.config import get_fno_settings
-from pt.fno.learn import eligible_outcome
+from pt.fno.learn import current_cohort, eligible_outcome
 from pt.fno.ml import active_model
 from pt.fno.models import FnoModel, FnoOutcome, FnoRecovery, FnoShadow, FnoSignal, FnoTrade, fno_session
 
@@ -51,6 +51,9 @@ def overview(day: date) -> dict:
         evidence_ids = select(FnoOutcome.trade_id).where(eligible_outcome())
         evidence = s.execute(select(func.count(FnoTrade.id), func.coalesce(func.sum(FnoTrade.net), 0))
                              .where(FnoTrade.id.in_(evidence_ids))).one()
+        cohort_ids = select(FnoOutcome.trade_id).where(eligible_outcome(), current_cohort())
+        cohort = s.execute(select(func.count(FnoTrade.id), func.coalesce(func.sum(FnoTrade.net), 0))
+                           .where(FnoTrade.id.in_(cohort_ids))).one()
         active = active_model(s, day, get_fno_settings())
         latest = s.scalars(select(FnoModel).order_by(FnoModel.id.desc()).limit(1)).first()
         shadow_counts = s.execute(select(FnoShadow.status, func.count()).group_by(FnoShadow.status)).all()
@@ -70,6 +73,7 @@ def overview(day: date) -> dict:
                          "latest_run": latest.metrics if latest else {"reason": "not_trained"},
                          "population": "Eligible executed paper trades only; not all market opportunities."},
             "evidence": {"trades": int(evidence[0]), "net": float(evidence[1]),
+                         "current_cohort": {"trades": int(cohort[0]), "net": float(cohort[1])},
                          "excluded_closed": int(total_closed[0] - evidence[0]),
                          "note": "Recorded totals retain excluded history; eligibility is not proof of profitability."},
             "day": day.isoformat(),

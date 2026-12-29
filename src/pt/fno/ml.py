@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 from datetime import date, datetime, timedelta
 
@@ -8,13 +9,17 @@ from sqlalchemy import select
 from pt.fno.config import get_fno_settings
 from pt.fno.models import FnoModel
 
-SCHEMA = "fno-net-positive-v2-shadow-probation"
+SCHEMA = "fno-net-positive-v3-observed-coverage"
 MIN_PROBABILITY = 0.60
 MAX_AGE_DAYS = 7
 
 
 def context(cfg) -> dict:
     return {"schema": SCHEMA, "settings": cfg.model_dump(mode="json")}
+
+
+def context_key(cfg) -> str:
+    return json.dumps(context(cfg), sort_keys=True, separators=(",", ":"))
 
 
 def signal_features(underlying: str, setup: str, side: str, bias: str,
@@ -144,7 +149,7 @@ def training_rows(session, day: date, eligibility, cfg) -> list[dict]:
     return out
 
 
-def train_nightly(session, day: date, now: datetime, eligibility) -> dict:
+def train_nightly(session, day: date, now: datetime, eligibility, stats: dict | None = None) -> dict:
     cfg = get_fno_settings()
     if day >= now.date():
         from pt.calendar.trading import get_calendar
@@ -161,8 +166,10 @@ def train_nightly(session, day: date, now: datetime, eligibility) -> dict:
         result.update(status="not_ready", reason="latest_validation_session_missing")
     result["population"] = "Eligible executed paper trades with matching frozen features; selection bias remains."
     metrics = {k: v for k, v in result.items() if k not in ("artifact", "trained_through")}
+    stored_metrics = {**metrics, "context_key": context_key(cfg),
+                      "setup_stats": [{"underlying": u, "setup": st, **v} for (u, st), v in (stats or {}).items()]}
     record = FnoModel(asof=day, trained_through=result["trained_through"], status=result["status"],
-                      artifact=result["artifact"], metrics=metrics, created_at=now.replace(tzinfo=None))
+                      artifact=result["artifact"], metrics=stored_metrics, created_at=now.replace(tzinfo=None))
     session.add(record)
     session.flush()
     return {"id": record.id, **metrics}

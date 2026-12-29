@@ -12,7 +12,7 @@ from pt.fno.costs import round_trip
 from pt.fno.ml import context
 from pt.fno.models import FnoOutcome, FnoRecovery, FnoShadow, fno_session
 
-POLICY = "shadow-tick-recovery-v1"
+POLICY = "shadow-tick-recovery-v2-observed-coverage"
 MIN_TRADES = 20
 MIN_DAYS = 5
 LOOKBACK = 30
@@ -132,11 +132,11 @@ class ShadowWatcher:
 
 
 def last_adverse(session, code, setup, end: datetime) -> datetime | None:
-    from pt.fno.learn import eligible_outcome
+    from pt.fno.learn import current_cohort, eligible_outcome
 
     return session.scalar(select(func.max(FnoOutcome.resolved_at)).where(
         FnoOutcome.underlying == code, FnoOutcome.setup == setup,
-        FnoOutcome.net <= 0, FnoOutcome.resolved_at < end, eligible_outcome()))
+        FnoOutcome.net <= 0, FnoOutcome.resolved_at < end, eligible_outcome(), current_cohort()))
 
 
 def recovery_evidence(rows: list[FnoShadow], cfg, day: date, anchor: datetime | None) -> dict:

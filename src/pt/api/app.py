@@ -205,22 +205,27 @@ async def ws_fno_live(ws: WebSocket):
         return
     await ws.accept()
     from pt.fno import queries as fq
+    from pt.fno.tickbars import SCHEMA
     qpath, bpath = snapshot_path("fno_quotes"), snapshot_path("fno_tick_bars")
     last_snap, last_pos, last_pos_at = None, None, 0.0
     try:
         while True:
             q, b = read_snapshot(qpath), read_snapshot(bpath)
-            snap = {"connected": q.get("connected"), "quotes": q.get("quotes", {}),
-                    "bars": b.get("bars", {})}
-            if snap != last_snap:
-                last_snap = snap
-                await ws.send_json({**snap, "positions": last_pos or []})
+            if b.get("schema") != SCHEMA:
+                b = {}
             if asyncio.get_event_loop().time() - last_pos_at > 5:
                 try:
                     last_pos = fq.live_mtm()["positions"]
                     last_pos_at = asyncio.get_event_loop().time()
                 except Exception:
                     pass
+            snap = {"connected": q.get("connected"), "quotes": q.get("quotes", {}),
+                    "bars": b.get("bars", {}), "day": b.get("day"),
+                    "partial_minutes": len(b.get("partial_minutes", [])),
+                    "restored_buckets": b.get("restored_buckets", 0), "positions": last_pos or []}
+            if snap != last_snap:
+                last_snap = snap
+                await ws.send_json(snap)
             await asyncio.sleep(1)
     except (WebSocketDisconnect, RuntimeError):
         pass

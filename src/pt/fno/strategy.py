@@ -11,7 +11,7 @@ import pandas as pd
 from pt.fno.config import FnoSettings
 from pt.fno.costs import round_trip
 from pt.fno.instruments import FuturesContract
-from pt.fno.tickbars import atr
+from pt.fno.tickbars import atr, opening_present
 
 SETUPS = {"fno_orb_break", "fno_orb_break_dn", "fno_vwap_reclaim", "fno_vwap_reject"}
 PROB = 0.55                       # heuristic, like equity scalp-live-v1
@@ -42,7 +42,7 @@ def regime_bias(frames: dict[str, pd.DataFrame], cfg: FnoSettings) -> str:
     """'long' | 'short' | 'both' from breadth of underlyings above their day open."""
     ups = tot = 0
     for frame in frames.values():
-        if len(frame) >= 2:
+        if len(frame) >= 2 and opening_present(frame, 1):
             tot += 1
             ups += int(frame.iloc[-1]["close"] > frame.iloc[0]["open"])
     if not tot:
@@ -93,19 +93,22 @@ def signal_for(frame: pd.DataFrame, contract: FuturesContract, cfg: FnoSettings,
         return None
     last = frame.iloc[-1]
     orb = frame.iloc[:cfg.strategy.orb_bars]
+    orb_valid = opening_present(frame, cfg.strategy.orb_bars)
     vol_avg = frame["volume"].iloc[-13:-1].mean() if len(frame) > 13 else frame["volume"].mean()
-    vwap = _vwap(frame)
+    vwap = _vwap(frame) if opening_present(frame, len(frame)) else None
     entry = float(last["close"])
     surge = last["volume"] >= cfg.strategy.vol_surge * vol_avg
 
     cand: tuple[str, str] | None = None
-    if entry > orb["high"].max() and surge:
+    if orb_valid and entry > orb["high"].max() and surge:
         cand = ("buy", "fno_orb_break")
-    elif entry < orb["low"].min() and surge:
+    elif orb_valid and entry < orb["low"].min() and surge:
         cand = ("sell", "fno_orb_break_dn")
-    elif len(frame) >= 3 and frame.iloc[-2]["close"] < vwap <= entry and last["low"] > frame["low"].iloc[-3:-1].min():
+    elif (vwap is not None and len(frame) >= 3 and frame.iloc[-2]["close"] < vwap <= entry
+          and last["low"] > frame["low"].iloc[-3:-1].min()):
         cand = ("buy", "fno_vwap_reclaim")
-    elif len(frame) >= 3 and frame.iloc[-2]["close"] > vwap >= entry and last["high"] < frame["high"].iloc[-3:-1].max():
+    elif (vwap is not None and len(frame) >= 3 and frame.iloc[-2]["close"] > vwap >= entry
+          and last["high"] < frame["high"].iloc[-3:-1].max()):
         cand = ("sell", "fno_vwap_reject")
     if cand is None:
         return None
