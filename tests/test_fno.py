@@ -77,6 +77,18 @@ def test_throttle_needs_samples():
 
 # ---- watcher tick behaviour -------------------------------------------------
 
+def test_compute_stats():
+    from pt.fno.learn import compute_stats
+    rows = [("INFY", "fno_vwap_reject", -100.0, False), ("INFY", "fno_vwap_reject", 50.0, True),
+            ("TCS", "fno_vwap_reject", 80.0, True), ("INFY", "fno_orb_break", 200.0, True)]
+    st = compute_stats(rows)
+    assert st[("INFY", "fno_vwap_reject")]["n"] == 2
+    assert st[("INFY", "fno_vwap_reject")]["expectancy"] == -25.0
+    assert st[("__ALL__", "fno_vwap_reject")]["n"] == 3
+    assert st[("__ALL__", "fno_vwap_reject")]["wins"] == 2
+    assert st[("INFY", "fno_orb_break")]["expectancy"] == 200.0
+
+
 def _watcher():
     w = fw.FnoWatcher(day=DAY)
     w.positions, w.waiting = {}, {}

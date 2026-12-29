@@ -6,3 +6,4 @@ postmarket | Mon..Fri *-*-* 16:05:00 Asia/Kolkata                         | true
 backup     | *-*-* 23:00:00 Asia/Kolkata                                  | true
 health     | *-*-* 07..23:00/30:00 Asia/Kolkata                           | false
 fno-scan   | Mon..Fri *-*-* 09..15:*:40 Asia/Kolkata                   | false
+fno-learn  | Mon..Fri *-*-* 16:20:00 Asia/Kolkata                       | true

@@ -170,6 +170,13 @@ def job_fno_scan() -> None:
     _echo(scan())
 
 
+@job_app.command("fno-learn")
+def job_fno_learn(day: str = typer.Option(None)) -> None:
+    """~16:20: rebuild per-(underlying, setup) stats from all resolved outcomes."""
+    from pt.fno.learn import learn
+    _echo(learn(_day(day) if day else None))
+
+
 @db_app.command("fno-init")
 def db_fno_init() -> None:
     """Create the F&O database + tables (idempotent, uses DB_ADMIN_*)."""

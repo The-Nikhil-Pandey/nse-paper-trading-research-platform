@@ -99,6 +99,21 @@ class FnoOutcome(FnoBase):
     resolved_at: Mapped[DateTime] = mapped_column(DateTime)
 
 
+class FnoStat(FnoBase):
+    """Nightly learned stats per (underlying, setup) — recomputed from all
+    resolved outcomes by the fno-learn job; the scan gates signals on these."""
+    __tablename__ = "fno_stats"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    asof: Mapped[Date] = mapped_column(Date, index=True)
+    underlying: Mapped[str] = mapped_column(String(32), index=True)   # "__ALL__" = per-setup global
+    setup: Mapped[str] = mapped_column(String(40))
+    n: Mapped[int] = mapped_column(Integer)
+    wins: Mapped[int] = mapped_column(Integer)
+    net: Mapped[float] = mapped_column(Float)
+    expectancy: Mapped[float] = mapped_column(Float)                  # avg net per trade
+    updated_at: Mapped[DateTime] = mapped_column(DateTime)
+
+
 @lru_cache
 def fno_engine():
     cfg = get_fno_settings()

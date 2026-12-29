@@ -13,7 +13,7 @@ from pt.calendar.trading import IST, get_calendar
 from pt.data.live import read_snapshot, snapshot_path
 from pt.fno.config import get_fno_settings
 from pt.fno.instruments import cached_contracts
-from pt.fno.models import FnoSignal, FnoTrade, fno_session
+from pt.fno.models import FnoSignal, FnoStat, FnoTrade, fno_session
 from pt.fno.strategy import PROB, regime_bias, signal_for
 from pt.fno.tickbars import fno_bars_5m
 from pt.fno.watcher import throttled
@@ -58,6 +58,11 @@ def scan(now: datetime | None = None) -> dict:
             last_at[key] = max(last_at.get(key, t.created_at), t.created_at)
             per_underlying[t.underlying] = per_underlying.get(t.underlying, 0) + 1
         cooldown = timedelta(minutes=cfg.strategy.setup_cooldown_min)
+        latest_asof = s.execute(select(func.max(FnoStat.asof))).scalar()
+        learned = {}
+        if latest_asof:
+            for r in s.execute(select(FnoStat).where(FnoStat.asof == latest_asof)).scalars():
+                learned[(r.underlying, r.setup)] = r
 
         created = []
         for code, contract in contracts.items():
@@ -81,6 +86,11 @@ def scan(now: datetime | None = None) -> dict:
                 continue
             if per_underlying.get(code, 0) >= cfg.strategy.max_per_underlying_day:
                 diag["skipped"][code] = "daily cap"
+                continue
+            stat = learned.get((code, sig.setup)) or learned.get(("__ALL__", sig.setup))
+            if (stat and stat.n >= cfg.strategy.throttle_min_n
+                    and stat.expectancy <= 0):
+                diag["skipped"][code] = "learned skip"
                 continue
             if throttled(s, code, sig.setup, now):
                 diag["skipped"][code] = "learned throttle"
