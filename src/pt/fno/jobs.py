@@ -5,7 +5,7 @@ Runs via systemd pt-job@fno-scan.timer; idempotent per minute.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, select
 
@@ -13,6 +13,7 @@ from pt.calendar.trading import IST, get_calendar
 from pt.data.live import read_snapshot, snapshot_path
 from pt.fno.config import get_fno_settings
 from pt.fno.instruments import cached_contracts
+from pt.fno.ml import active_model, context, probability, signal_features
 from pt.fno.models import FnoSignal, FnoStat, FnoTrade, fno_session
 from pt.fno.strategy import PROB, regime_bias, signal_for
 from pt.fno.tickbars import fno_bars_5m
@@ -58,7 +59,9 @@ def scan(now: datetime | None = None) -> dict:
             last_at[key] = max(last_at.get(key, t.created_at), t.created_at)
             per_underlying[t.underlying] = per_underlying.get(t.underlying, 0) + 1
         cooldown = timedelta(minutes=cfg.strategy.setup_cooldown_min)
-        latest_asof = s.execute(select(func.max(FnoStat.asof))).scalar()
+        model = active_model(s, day, cfg)
+        diag["model"] = {"status": "active" if model else "not_ready", "id": model.id if model else None}
+        latest_asof = s.execute(select(func.max(FnoStat.asof)).where(FnoStat.asof < day)).scalar()
         learned = {}
         if latest_asof:
             for r in s.execute(select(FnoStat).where(FnoStat.asof == latest_asof)).scalars():
@@ -95,13 +98,21 @@ def scan(now: datetime | None = None) -> dict:
             if throttled(s, code, sig.setup, now):
                 diag["skipped"][code] = "learned throttle"
                 continue
+            features = signal_features(code, sig.setup, sig.side, bias, sig.entry, sig.target, sig.stop, now)
+            predicted = probability(model.artifact, features) if model else PROB
+            if model and predicted < model.artifact["threshold"]:
+                diag["skipped"][code] = "model net-positive probability"
+                continue
             row = FnoSignal(trade_date=day, underlying=code, contract=contract.contract,
-                            token=contract.token, expiry=contract.expiry, lot_size=contract.lot_size,
+                            token=contract.token, expiry=date.fromisoformat(str(contract.expiry)),
+                            lot_size=contract.lot_size,
                             side=sig.side, setup=sig.setup, entry=sig.entry, target=sig.target,
                             stop=sig.stop, rr=float(sig.reason.split("=")[-1]),
-                            qty_lots=sig.qty_lots, qty_units=sig.qty_units, probability=PROB,
+                            qty_lots=sig.qty_lots, qty_units=sig.qty_units, probability=predicted,
                             ev_net=sig.ev_net, features={"reason": sig.reason, "bias": bias,
-                                                         "expiry": contract.expiry},
+                                "expiry": str(contract.expiry), "model_id": model.id if model else None,
+                                "probability_source": "net_positive_model" if model else "heuristic_assumed",
+                                "learning": {"context": context(cfg), "features": features}},
                             valid_from=naive, valid_until=naive + timedelta(minutes=15),
                             frozen_at=naive)
             s.add(row)

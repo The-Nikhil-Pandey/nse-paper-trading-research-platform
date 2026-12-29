@@ -126,6 +126,13 @@ export default function Fno() {
         Eligibility is not proof of executable profitability.
       </div>}
 
+      {d.learning && <div className="mt-3 text-xs text-slate-500">
+        F&O probability model: {d.learning.status === "active" ? `active #${d.learning.active_model_id}` : "not ready — existing paper rules remain in use"}.
+        {" "}Latest training: {d.learning.latest_run?.reason ?? "not trained"}
+        {d.learning.latest_run?.sessions != null && ` · ${d.learning.latest_run.sessions}/${d.learning.latest_run.required_sessions} sessions`}.
+        {" "}Predicts net-positive paper outcomes, not guaranteed target hits or future profit.
+      </div>}
+
       {openRows.length > 0 && (
         <div className="mt-4">
           <Card title={<span className="flex items-center gap-2"><Activity className="h-4 w-4 text-emerald-500" />Live F&O positions

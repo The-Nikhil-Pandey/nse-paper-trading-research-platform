@@ -114,6 +114,17 @@ class FnoStat(FnoBase):
     updated_at: Mapped[DateTime] = mapped_column(DateTime)
 
 
+class FnoModel(FnoBase):
+    __tablename__ = "fno_models"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    asof: Mapped[Date] = mapped_column(Date, index=True)
+    trained_through: Mapped[Date | None] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), index=True)
+    artifact: Mapped[dict] = mapped_column(JSON)
+    metrics: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[DateTime] = mapped_column(DateTime)
+
+
 @lru_cache
 def fno_engine():
     cfg = get_fno_settings()

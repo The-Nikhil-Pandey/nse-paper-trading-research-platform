@@ -14,7 +14,7 @@ import json
 import secrets
 import time
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from pt.api import queries as q
+from pt.calendar.trading import IST
 from pt.config import ROOT, get_secrets, get_settings
 from pt.data.live import read_snapshot, snapshot_path
 from pt.safety import assert_paper_only
@@ -185,7 +186,7 @@ def ping():
 @app.get("/api/fno/overview")
 def fno_overview(_: str = Depends(user)):
     from pt.fno import queries as fq
-    return _json(fq.overview(date.today()))
+    return _json(fq.overview(datetime.now(IST).date()))
 
 
 @app.get("/api/fno/trades")

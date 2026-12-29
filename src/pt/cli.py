@@ -177,6 +177,13 @@ def job_fno_learn(day: str = typer.Option(None)) -> None:
     _echo(learn(_day(day) if day else None))
 
 
+@db_app.command("fno-upgrade")
+def db_fno_upgrade() -> None:
+    from pt.fno.models import FnoBase, fno_engine
+    FnoBase.metadata.create_all(fno_engine())
+    typer.echo("Missing F&O tables created; existing tables and history unchanged.")
+
+
 @db_app.command("fno-init")
 def db_fno_init() -> None:
     """Create the F&O database + tables (idempotent, uses DB_ADMIN_*)."""

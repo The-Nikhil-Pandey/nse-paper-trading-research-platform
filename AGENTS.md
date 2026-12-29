@@ -91,3 +91,10 @@ Automated **paper trading** system for NSE stocks HDFCBANK.NS and INFY.NS (owner
 - VPS security (done with owner approval): SSH keys only, fail2ban (sshd, mysqld-auth, recidive). Scripts in deploy/security.
   Run remote scripts with: `(Get-Content x.sh -Raw) -replace "`r","" | ssh -o BatchMode=yes root@<vps> "bash -s"`.
 - PowerShell quoting breaks inline `python -c` with `@@`/`$`; write a script under `scripts/` instead.
+
+## F&O probability learning (local repair batch; not deployed)
+- `src/pt/fno/ml.py` uses decision-time `features.learning` snapshots only; legacy rows without matching schema/settings remain excluded from ML, but eligible rows still feed the descriptive stats.
+- Chronological split: at least 35 observed sessions, last 10 held out, preceding 5 for calibration, earlier sessions for fitting. Minimum samples/classes, Brier versus training prior, calibration error, selected net after configured costs and whole-day bootstrap gates apply. No final refit; incumbent comparisons require a common unseen window. This is selected executed-paper evidence, not all candidates or executable-profit proof.
+- Promoted JSON artifacts activate only on a later IST date, expire after 7 calendar days for inference, and require exact settings/schema match. Stale incumbents remain comparison references for retraining. Training dependencies load only in the nightly fitting path.
+- New additive table `fno_models`: at final approved deployment run `pt db fno-upgrade` as ptapp before restarting API/scans, then run `pt job fno-learn` after session close. This command creates missing F&O tables only; it does not create/grant databases or alter existing tables.
+- Verification: `.venv/Scripts/python -m pytest tests/test_fno_ml.py tests/test_fno.py`; full suite `.venv/Scripts/python -m pytest tests`; `ruff check src tests scripts`; frontend `npm run build` in dashboard/. Keep built assets committed.

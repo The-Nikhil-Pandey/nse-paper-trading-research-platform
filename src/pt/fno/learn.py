@@ -58,6 +58,8 @@ def eligible_outcome():
 
 
 def learn(day: date | None = None) -> dict:
+    from pt.fno.ml import train_nightly
+
     day = day or datetime.now(IST).date()
     naive = datetime.now(IST).replace(tzinfo=None)
     with fno_session() as s:
@@ -71,9 +73,10 @@ def learn(day: date | None = None) -> dict:
             s.add(FnoStat(asof=day, underlying=underlying, setup=setup, n=v["n"],
                           wins=v["wins"], net=v["net"], expectancy=v["expectancy"],
                           updated_at=naive))
+        model_result = train_nightly(s, day, datetime.now(IST), eligible_outcome())
     losers = sorted(((f"{u}/{st}", v["expectancy"], v["n"]) for (u, st), v in stats.items()
                      if v["expectancy"] < 0), key=lambda x: x[1])
     winners = sorted(((f"{u}/{st}", v["expectancy"], v["n"]) for (u, st), v in stats.items()
                       if v["expectancy"] > 0), key=lambda x: -x[1])
     return {"status": "ok", "day": str(day), "trades_seen": len(rows),
-            "cells": len(stats), "losers": losers[:10], "winners": winners[:10]}
+            "cells": len(stats), "losers": losers[:10], "winners": winners[:10], "model": model_result}
