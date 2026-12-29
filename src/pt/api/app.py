@@ -189,9 +189,11 @@ def fno_overview(_: str = Depends(user)):
 
 
 @app.get("/api/fno/trades")
-def fno_trades(start: date | None = None, end: date | None = None, _: str = Depends(user)):
+def fno_trades(start: date | None = None, end: date | None = None,
+               limit: int = Query(200, ge=1, le=200), offset: int = Query(0, ge=0),
+               _: str = Depends(user)):
     from pt.fno import queries as fq
-    return _json(fq.trades(start, end))
+    return _json(fq.trades(start, end, limit=limit, offset=offset))
 
 
 @app.websocket("/ws/fno/live")

@@ -59,9 +59,11 @@ def overview(day: date) -> dict:
         }
 
 
-def trades(start: date | None = None, end: date | None = None, limit: int = 200) -> list[dict]:
+def trades(start: date | None = None, end: date | None = None, limit: int = 200,
+           offset: int = 0) -> list[dict]:
     with fno_session() as s:
-        q = select(FnoTrade).order_by(desc(FnoTrade.trade_date), desc(FnoTrade.id)).limit(limit)
+        q = (select(FnoTrade).order_by(desc(FnoTrade.trade_date), desc(FnoTrade.id))
+             .limit(limit).offset(offset))
         if start:
             q = q.where(FnoTrade.trade_date >= start)
         if end:

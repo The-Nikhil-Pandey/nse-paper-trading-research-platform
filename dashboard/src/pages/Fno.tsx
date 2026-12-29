@@ -50,6 +50,35 @@ function aggregate(candles: any[], tfMin: number) {
   return [...slots.values()].sort((a, b) => a.time - b.time);
 }
 
+function TradeLog({ title, day }: { title: string; day?: string }) {
+  const [page, setPage] = useState(0);
+  const size = 15;
+  const q = useApi<any[]>(`/api/fno/trades?limit=${size + 1}&offset=${page * size}${day ? `&start=${day}&end=${day}` : ""}`,
+    { modeAware: false, refetch: 15_000 });
+  useEffect(() => setPage(0), [day]);
+  return <Card title={title} hint="Latest first. Target hit describes the exit trigger, not a net-profit guarantee.">
+    {q.isLoading ? <Loading /> : q.error ? <ErrorBox error={q.error} /> : <>
+      {(q.data ?? []).length ? <div className="overflow-x-auto"><table className="table-x">
+        <thead><tr><th>Date</th><th>Contract</th><th>Side</th><th>Status</th><th>Gross</th><th>Costs</th><th>Net</th></tr></thead>
+        <tbody>{(q.data ?? []).slice(0, size).map((t: any) => <tr key={t.id}>
+          <td className="whitespace-nowrap">{dateFmt(t.trade_date)}</td>
+          <td className="font-medium">{t.contract}</td>
+          <td className={t.side === "buy" ? "text-emerald-500" : "text-rose-500"}>{t.side.toUpperCase()}</td>
+          <td>{t.status}</td>
+          <td className="num">{t.gross != null ? inr(t.gross, true) : "—"}</td>
+          <td className="num">{t.costs != null ? inr(t.costs) : "—"}</td>
+          <td className={`num ${pnlClass(t.net)}`}>{t.net != null ? inr(t.net, true) : "—"}</td>
+        </tr>)}</tbody>
+      </table></div> : <Empty title="No trades in this period" />}
+      <div className="mt-3 flex items-center justify-between gap-3">
+        <button className="btn-ghost" disabled={page === 0} onClick={() => setPage(page - 1)}>Previous</button>
+        <span className="text-xs">Page {page + 1}</span>
+        <button className="btn-ghost" disabled={(q.data?.length ?? 0) <= size} onClick={() => setPage(page + 1)}>Next</button>
+      </div>
+    </>}
+  </Card>;
+}
+
 export default function Fno() {
   const ov = useApi<any>("/api/fno/overview", { modeAware: false, refetch: 60_000 });
   const tr = useApi<any[]>("/api/fno/trades", { modeAware: false, refetch: 60_000 });
@@ -150,22 +179,8 @@ export default function Fno() {
               </table>
             ) : <Empty title="No closed F&O trades" />}
           </Card>
-          <Card title="F&O trade log" hint="Latest first.">
-            <div className="overflow-x-auto">
-              <table className="table-x">
-                <thead><tr><th>Date</th><th>Contract</th><th>Side</th><th>Status</th><th>Net</th></tr></thead>
-                <tbody>{(tr.data ?? []).slice(0, 15).map((t: any) => (
-                  <tr key={t.id}>
-                    <td className="whitespace-nowrap">{dateFmt(t.trade_date)}</td>
-                    <td className="font-medium">{t.contract}</td>
-                    <td className={t.side === "buy" ? "text-emerald-500" : "text-rose-500"}>{t.side.toUpperCase()}</td>
-                    <td className="text-slate-500">{t.status}</td>
-                    <td className={`num ${pnlClass(t.net)}`}>{t.net != null ? inr(t.net, true) : "—"}</td>
-                  </tr>))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
+          <TradeLog title="Today's F&O trades · IST" day={new Date(Date.now() + IST_OFFSET * 1000).toISOString().slice(0, 10)} />
+          <TradeLog title="All-time F&O trades" />
         </div>
       </div>
     </>
