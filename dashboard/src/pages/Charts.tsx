@@ -82,12 +82,14 @@ export default function Charts() {
   const d = q.data;
 
   const todayIST = new Date(Date.now() + IST_OFFSET * 1000).toISOString().slice(0, 10);
-  const isToday = (d?.day ?? "") === todayIST || (!day && !d?.day);
+  /** Live path depends only on the feed + selected date — not on which session
+   *  the API returned (today's daily bar may not be stored yet). */
+  const showLive = feed.connected && !!feed.bars[sym]?.length && (day === "" || day === todayIST);
 
   /** Today's chart = websocket 1m tick buckets aggregated to the selected timeframe
    *  (includes the still-forming candle); other days = stored provider bars. */
   const intraday = useMemo(() => {
-    if (isToday && feed.connected && feed.bars[sym]?.length) {
+    if (showLive) {
       const candles = feed.bars[sym].map((b) => ({
         time: b.ts + IST_OFFSET, open: b.o, high: b.h, low: b.l, close: b.c,
       }));
@@ -95,7 +97,7 @@ export default function Charts() {
     }
     if (tf === "1") return d?.intraday ?? [];          // no 1m history offline; show stored bars as-is
     return aggregate(d?.intraday ?? [], Number(tf));
-  }, [isToday, feed.connected, feed.bars, sym, tf, d]);
+  }, [showLive, feed.bars, sym, tf, d]);
 
   const piv = d?.pivots?.[method] ?? {};
   const pivotLines: PriceLine[] = useMemo(() => Object.entries(piv).map(([k, v]) => ({
@@ -143,7 +145,7 @@ export default function Charts() {
           <Card title={<>{sym} · daily <Badge tone="violet">{dateFmt(d.day)}</Badge></>} hint="Pivot lines are computed from the previous session's high, low and close.">
             <CandleChart data={d.candles} lines={pivotLines} />
           </Card>
-          <Card title={<span className="flex items-center gap-3">{sym} · intraday {dateFmt(d.day)} <LiveSpark symbol={sym} /></span>} hint="5-minute candles (60-minute when 5-minute data is not available). Cyan = entry, green = target, red = stop.">
+          <Card title={<span className="flex items-center gap-3">{sym} · intraday {dateFmt(showLive ? todayIST : d.day)} <LiveSpark symbol={sym} /></span>} hint={showLive ? "Live candles built from websocket ticks (last candle still forming). Cyan = entry, green = target, red = stop." : "5-minute candles (60-minute when 5-minute data is not available). Cyan = entry, green = target, red = stop."}>
             {intraday?.length ? (
               <>
                 <CandleChart data={intraday} lines={[...pivotLines, ...tradeLines]} markers={markers} intraday height={460} />
