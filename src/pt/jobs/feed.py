@@ -50,7 +50,8 @@ class QuoteBook:
             b["n"] += 1
 
     def accept(self, packet: bytes, received: datetime) -> bool:
-        if not isinstance(packet, bytes) or len(packet) < 51 or packet[:2] != b"\x01\x01":
+        if (not isinstance(packet, bytes) or len(packet) < 51
+                or packet[0] != 0x01 or packet[1] not in (0x01, 0x02, 0x03, 0x04, 0x05, 0x0D)):
             return False
         token = packet[2:27].split(b"\x00", 1)[0].decode("ascii", errors="replace")
         symbol = self.tokens.get(token)
