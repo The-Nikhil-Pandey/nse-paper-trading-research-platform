@@ -15,6 +15,7 @@ from pt.fno.config import get_fno_settings
 from pt.fno.instruments import cached_contracts
 from pt.fno.ml import active_model, context, probability, signal_features
 from pt.fno.models import FnoSignal, FnoStat, FnoTrade, fno_session
+from pt.fno.shadow import POLICY, capture, recovery_ready
 from pt.fno.strategy import PROB, regime_bias, signal_for
 from pt.fno.tickbars import fno_bars_5m
 from pt.fno.watcher import throttled
@@ -68,15 +69,11 @@ def scan(now: datetime | None = None) -> dict:
                 learned[(r.underlying, r.setup)] = r
 
         created = []
+        diag["shadow_created"] = 0
         for code, contract in contracts.items():
-            if capacity <= 0:
-                break
             frame = frames.get(contract.contract)
             if frame is None:
                 diag["skipped"][code] = "no tick candles"
-                continue
-            if code in busy:
-                diag["skipped"][code] = "position busy"
                 continue
             sig = signal_for(frame, contract, cfg, bias)
             diag["signals"][code] = int(sig is not None)
@@ -84,24 +81,34 @@ def scan(now: datetime | None = None) -> dict:
                 continue
             naive = now.replace(tzinfo=None)
             prev = last_at.get((code, sig.setup))
-            if prev is not None and naive - prev < cooldown:
-                diag["skipped"][code] = "setup cooldown"
-                continue
-            if per_underlying.get(code, 0) >= cfg.strategy.max_per_underlying_day:
-                diag["skipped"][code] = "daily cap"
-                continue
-            stat = learned.get((code, sig.setup)) or learned.get(("__ALL__", sig.setup))
-            if (stat and stat.n >= cfg.strategy.throttle_min_n
-                    and stat.expectancy <= 0):
-                diag["skipped"][code] = "learned skip"
-                continue
-            if throttled(s, code, sig.setup, now):
-                diag["skipped"][code] = "learned throttle"
-                continue
             features = signal_features(code, sig.setup, sig.side, bias, sig.entry, sig.target, sig.stop, now)
             predicted = probability(model.artifact, features) if model else PROB
-            if model and predicted < model.artifact["threshold"]:
-                diag["skipped"][code] = "model net-positive probability"
+            reason, probation = None, False
+            if capacity <= 0:
+                reason = "capacity"
+            elif code in busy:
+                reason = "position busy"
+            elif prev is not None and naive - prev < cooldown:
+                reason = "setup cooldown"
+            elif per_underlying.get(code, 0) >= cfg.strategy.max_per_underlying_day:
+                reason = "daily cap"
+            else:
+                stat = learned.get((code, sig.setup)) or learned.get(("__ALL__", sig.setup))
+                if stat and stat.n >= cfg.strategy.throttle_min_n and stat.expectancy <= 0:
+                    reason = "learned skip"
+                elif throttled(s, code, sig.setup, now):
+                    reason = "learned throttle"
+                if reason and recovery_ready(s, code, sig.setup, now, cfg):
+                    used = any(t.underlying == code and t.setup == sig.setup for t in today_rows)
+                    reason, probation = ("probation daily cap", False) if used else (None, True)
+                if model and predicted < model.artifact["threshold"]:
+                    reason, probation = "model net-positive probability", False
+                if probation and not recovery_ready(s, code, sig.setup, now, cfg, claim=True):
+                    reason, probation = "probation daily cap", False
+            diag["shadow_created"] += int(capture(s, code, contract, sig, features, reason, now, cfg,
+                                                   frame.iloc[-1]["ts"].isoformat()))
+            if reason:
+                diag["skipped"][code] = reason
                 continue
             row = FnoSignal(trade_date=day, underlying=code, contract=contract.contract,
                             token=contract.token, expiry=date.fromisoformat(str(contract.expiry)),
@@ -112,7 +119,8 @@ def scan(now: datetime | None = None) -> dict:
                             ev_net=sig.ev_net, features={"reason": sig.reason, "bias": bias,
                                 "expiry": str(contract.expiry), "model_id": model.id if model else None,
                                 "probability_source": "net_positive_model" if model else "heuristic_assumed",
-                                "learning": {"context": context(cfg), "features": features}},
+                                "learning": {"context": context(cfg), "features": features},
+                                "shadow_probation": probation, "recovery_policy": POLICY if probation else None},
                             valid_from=naive, valid_until=naive + timedelta(minutes=15),
                             frozen_at=naive)
             s.add(row)
@@ -122,7 +130,7 @@ def scan(now: datetime | None = None) -> dict:
                            setup=sig.setup, qty_units=sig.qty_units, qty_lots=sig.qty_lots,
                            status="waiting", created_at=naive))
             created.append({"underlying": code, "setup": sig.setup, "side": sig.side,
-                            "entry": sig.entry, "lots": sig.qty_lots})
+                            "entry": sig.entry, "lots": sig.qty_lots, "shadow_probation": probation})
             busy.add(code)
             per_underlying[code] = per_underlying.get(code, 0) + 1
             last_at[(code, sig.setup)] = naive

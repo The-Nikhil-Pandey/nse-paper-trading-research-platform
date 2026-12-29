@@ -160,6 +160,8 @@ def test_training_rows_require_frozen_context_and_eligible_completed_trade():
 def test_scan_uses_promoted_gate_and_freezes_fallback_features(monkeypatch):
     from contextlib import contextmanager
 
+    import pandas as pd
+
     import pt.fno.jobs as jobs
     from pt.fno.models import FnoSignal, FnoTrade
 
@@ -180,7 +182,8 @@ def test_scan_uses_promoted_gate_and_freezes_fallback_features(monkeypatch):
     monkeypatch.setattr(jobs, "get_calendar", lambda: SimpleNamespace(
         is_trading_day=lambda day: True, session_open=lambda day: stamp.replace(hour=9, minute=15)))
     monkeypatch.setattr(jobs, "cached_contracts", lambda day: {"INFY": contract})
-    monkeypatch.setattr(jobs, "fno_bars_5m", lambda *args: {"FUT": object()})
+    frame = pd.DataFrame({"ts": [stamp - timedelta(minutes=5)]})
+    monkeypatch.setattr(jobs, "fno_bars_5m", lambda *args: {"FUT": frame})
     monkeypatch.setattr(jobs, "regime_bias", lambda *args: "both")
     monkeypatch.setattr(jobs, "signal_for", lambda *args: sig)
     monkeypatch.setattr(jobs, "throttled", lambda *args: False)

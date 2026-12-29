@@ -125,6 +125,44 @@ class FnoModel(FnoBase):
     created_at: Mapped[DateTime] = mapped_column(DateTime)
 
 
+class FnoShadow(FnoBase):
+    __tablename__ = "fno_shadow"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    candidate_key: Mapped[str] = mapped_column(String(160), unique=True)
+    trade_date: Mapped[Date] = mapped_column(Date, index=True)
+    underlying: Mapped[str] = mapped_column(String(32), index=True)
+    setup: Mapped[str] = mapped_column(String(40))
+    contract: Mapped[str] = mapped_column(String(64))
+    side: Mapped[str] = mapped_column(String(4))
+    block_reason: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), index=True)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[DateTime] = mapped_column(DateTime)
+    valid_until: Mapped[DateTime] = mapped_column(DateTime)
+    entry_ts: Mapped[DateTime | None] = mapped_column(DateTime, nullable=True)
+    exit_ts: Mapped[DateTime | None] = mapped_column(DateTime, nullable=True)
+    last_quote_ts: Mapped[float | None] = mapped_column(Float, nullable=True)
+    entry_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    exit_price: Mapped[float | None] = mapped_column(Float, nullable=True)
+    exit_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    gross: Mapped[float | None] = mapped_column(Float, nullable=True)
+    costs: Mapped[float | None] = mapped_column(Float, nullable=True)
+    net: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cost_breakdown: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+
+class FnoRecovery(FnoBase):
+    __tablename__ = "fno_recovery"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    asof: Mapped[Date] = mapped_column(Date, index=True)
+    underlying: Mapped[str] = mapped_column(String(32), index=True)
+    setup: Mapped[str] = mapped_column(String(40))
+    approved: Mapped[bool] = mapped_column(Boolean)
+    attempt_day: Mapped[Date | None] = mapped_column(Date, nullable=True)
+    evidence: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[DateTime] = mapped_column(DateTime)
+
+
 @lru_cache
 def fno_engine():
     cfg = get_fno_settings()

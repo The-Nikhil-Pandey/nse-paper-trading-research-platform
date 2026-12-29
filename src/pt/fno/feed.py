@@ -19,6 +19,7 @@ from pt.config import ROOT, RetryCfg, get_secrets
 from pt.data.angel import AngelOneProvider
 from pt.data.live import snapshot_path, write_snapshot
 from pt.fno.instruments import cached_contracts
+from pt.fno.shadow import ShadowWatcher
 from pt.fno.watcher import FnoWatcher
 from pt.jobs.feed import QuoteBook
 
@@ -90,6 +91,7 @@ def _connect(provider, contracts, qpath, bpath, cal, day):
                                 on_open=opened, on_message=message, on_close=closed, on_error=failed)
     done = Event()
     watcher = FnoWatcher(day=day)
+    shadow = ShadowWatcher(clock=lambda: datetime.now(IST))
 
     def tick_loop():
         while not done.wait(1):
@@ -107,6 +109,14 @@ def _connect(provider, contracts, qpath, bpath, cal, day):
             except Exception as exc:
                 log.warning("fno watcher error (%s)", type(exc).__name__)
 
+    def shadow_loop():
+        while not done.wait(1):
+            try:
+                for act in shadow.on_quotes(book.quotes, datetime.now(IST)):
+                    log.info("fno shadow action: %s", act)
+            except Exception as exc:
+                log.warning("fno shadow error (%s)", type(exc).__name__)
+
     def watchdog():
         while not done.wait(10):
             now = datetime.now(IST)
@@ -116,9 +126,11 @@ def _connect(provider, contracts, qpath, bpath, cal, day):
 
     worker = Thread(target=watchdog, daemon=True)
     ticks = Thread(target=tick_loop, daemon=True)
+    research = Thread(target=shadow_loop, daemon=True)
     previous = signal.signal(signal.SIGTERM, stop)
     worker.start()
     ticks.start()
+    research.start()
     try:
         ws.run_forever(sslopt={"cert_reqs": ssl.CERT_REQUIRED, "check_hostname": True},
                        ping_interval=10, ping_timeout=5, ping_payload="ping")
@@ -126,6 +138,7 @@ def _connect(provider, contracts, qpath, bpath, cal, day):
         done.set()
         worker.join(timeout=2)
         ticks.join(timeout=2)
+        research.join(timeout=2)
         signal.signal(signal.SIGTERM, previous)
         ws.close()
         closed()

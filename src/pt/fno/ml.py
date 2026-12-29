@@ -8,7 +8,7 @@ from sqlalchemy import select
 from pt.fno.config import get_fno_settings
 from pt.fno.models import FnoModel
 
-SCHEMA = "fno-net-positive-v1"
+SCHEMA = "fno-net-positive-v2-shadow-probation"
 MIN_PROBABILITY = 0.60
 MAX_AGE_DAYS = 7
 

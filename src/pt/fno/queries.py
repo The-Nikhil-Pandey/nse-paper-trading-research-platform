@@ -10,7 +10,7 @@ from sqlalchemy import desc, func, select
 from pt.fno.config import get_fno_settings
 from pt.fno.learn import eligible_outcome
 from pt.fno.ml import active_model
-from pt.fno.models import FnoModel, FnoOutcome, FnoSignal, FnoTrade, fno_session
+from pt.fno.models import FnoModel, FnoOutcome, FnoRecovery, FnoShadow, FnoSignal, FnoTrade, fno_session
 
 
 def _row(t: FnoTrade, sig: FnoSignal | None) -> dict:
@@ -53,7 +53,18 @@ def overview(day: date) -> dict:
                              .where(FnoTrade.id.in_(evidence_ids))).one()
         active = active_model(s, day, get_fno_settings())
         latest = s.scalars(select(FnoModel).order_by(FnoModel.id.desc()).limit(1)).first()
+        shadow_counts = s.execute(select(FnoShadow.status, func.count()).group_by(FnoShadow.status)).all()
+        shadow_rows = s.scalars(select(FnoShadow).order_by(FnoShadow.id.desc()).limit(10)).all()
+        recoveries = s.scalars(select(FnoRecovery).order_by(FnoRecovery.id.desc()).limit(10)).all()
         return {
+            "shadow": {"counts": dict(shadow_counts),
+                       "latest": [{"id": r.id, "underlying": r.underlying, "setup": r.setup,
+                                   "status": r.status, "net": r.net, "blocked_by": r.block_reason}
+                                  for r in shadow_rows],
+                       "assessments": [{"underlying": r.underlying, "setup": r.setup,
+                                        "asof": r.asof.isoformat(), "approved": r.approved,
+                                        "reason": r.evidence.get("reason"), "samples": r.evidence.get("samples", 0)}
+                                       for r in recoveries]},
             "learning": {"status": "active" if active else "not_ready",
                          "active_model_id": active.id if active else None,
                          "latest_run": latest.metrics if latest else {"reason": "not_trained"},

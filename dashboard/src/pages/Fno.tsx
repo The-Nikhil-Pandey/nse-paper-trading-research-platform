@@ -181,7 +181,7 @@ export default function Fno() {
         </Card>
 
         <div className="space-y-4 xl:col-span-2">
-          <Card title="Setup scoreboard" hint="All-time per-setup results — throttling uses these.">
+          <Card title="Setup scoreboard" hint="Recorded paper results including excluded history. Shadow research is separate.">
             {(d.by_setup ?? []).length ? (
               <table className="table-x">
                 <thead><tr><th>Setup</th><th>N</th><th>Wins</th><th>Net</th></tr></thead>
@@ -194,6 +194,27 @@ export default function Fno() {
           </Card>
           <TradeLog title="Today's F&O trades · IST" day={new Date(Date.now() + IST_OFFSET * 1000).toISOString().slice(0, 10)} />
           <TradeLog title="All-time F&O trades" />
+          <Card title="Shadow research — separate from paper P&L"
+            hint="Sampled opportunities: one active per underlying, setup cooldown applies. Tick gaps become incomplete, not invented fills. Shadow outcomes do not train the active probability model.">
+            <div className="mb-3 text-xs text-slate-500">
+              {Object.entries(d.shadow?.counts ?? {}).map(([status, n]) => `${status}: ${n}`).join(" · ") || "No shadow scenarios yet"}
+            </div>
+            {(d.shadow?.latest ?? []).length > 0 && <div className="overflow-x-auto"><table className="table-x">
+              <thead><tr><th>Underlying</th><th>Gate</th><th>Shadow status</th><th>Shadow net</th></tr></thead>
+              <tbody>{d.shadow.latest.map((r: any) => <tr key={r.id}>
+                <td>{r.underlying}<div className="text-[10px] text-slate-500">{r.setup}</div></td>
+                <td>{r.blocked_by}</td><td>{r.status}</td>
+                <td className={`num ${pnlClass(r.net)}`}>{r.net != null ? inr(r.net, true) : "—"}</td>
+              </tr>)}</tbody>
+            </table></div>}
+            <div className="mt-3 text-xs text-slate-500">
+              Recovery needs 20 closed shadow scenarios across 5 sessions plus positive stressed evidence.
+              Approval enables at most one paper attempt per setup/underlying per day; risk and ML gates still apply.
+              {(d.shadow?.assessments ?? []).map((r: any, i: number) => <div key={`${r.underlying}-${r.setup}-${i}`} className="mt-1">
+                Last assessed {dateFmt(r.asof)} · {r.underlying}/{r.setup}: {r.reason} ({r.samples} samples)
+              </div>)}
+            </div>
+          </Card>
         </div>
       </div>
     </>
