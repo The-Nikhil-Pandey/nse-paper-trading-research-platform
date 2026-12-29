@@ -120,6 +120,12 @@ export default function Fno() {
           sub={`${d.total?.trades ?? 0} trades · win rate ${d.total?.win_rate != null ? pct(d.total.win_rate) : "—"}`} />
       </div>
 
+      {d.evidence && <div className="mt-3 text-xs text-slate-500">
+        Recorded P&L above retains all history. Learning-eligible closed trades: {d.evidence.trades}
+        {" · "}net {inr(d.evidence.net, true)} · excluded closed trades: {d.evidence.excluded_closed}.
+        Eligibility is not proof of executable profitability.
+      </div>}
+
       {openRows.length > 0 && (
         <div className="mt-4">
           <Card title={<span className="flex items-center gap-2"><Activity className="h-4 w-4 text-emerald-500" />Live F&O positions

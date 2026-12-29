@@ -77,6 +77,37 @@ def test_throttle_needs_samples():
 
 # ---- watcher tick behaviour -------------------------------------------------
 
+def test_learning_excludes_dead_entries_without_rewriting_history():
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    from pt.fno.learn import eligible_outcome
+    from pt.fno.models import FnoBase, FnoOutcome, FnoSignal, FnoTrade
+
+    engine = create_engine("sqlite://")
+    FnoBase.metadata.create_all(engine)
+    stamp = NOW.replace(tzinfo=None)
+    with Session(engine) as s:
+        for ident, entry in ((1, 1000.0), (2, 979.0), (3, 1016.0)):
+            sig = FnoSignal(id=ident, trade_date=DAY, underlying="TEST", contract="FUT",
+                            token="1", expiry=DAY, lot_size=1, side="sell", setup="test",
+                            entry=1000, target=980, stop=1015, rr=2, qty_lots=1, qty_units=1,
+                            probability=0.55, ev_net=1, features={}, frozen_at=stamp)
+            trade = FnoTrade(id=ident, signal_id=ident, trade_date=DAY, underlying="TEST",
+                             contract="FUT", token="1", side="sell", setup="test", qty_units=1,
+                             qty_lots=1, status="target_hit", entry_ts=stamp, exit_ts=stamp,
+                             entry_price=entry, exit_price=980, gross=entry - 980,
+                             costs=1, net=entry - 981, created_at=stamp)
+            outcome = FnoOutcome(signal_id=ident, trade_id=ident, trade_date=DAY,
+                                 underlying="TEST", setup="test", side="sell", triggered=True,
+                                 win=entry > 981, exit_reason="target_hit", gross=entry - 980,
+                                 costs=1, net=entry - 981, resolved_at=stamp)
+            s.add_all([sig, trade, outcome])
+        s.commit()
+        assert s.scalars(select(FnoOutcome.trade_id).where(eligible_outcome())).all() == [1]
+        assert len(s.scalars(select(FnoTrade)).all()) == 3
+
+
 def test_compute_stats():
     from pt.fno.learn import compute_stats
     rows = [("INFY", "fno_vwap_reject", -100.0, False), ("INFY", "fno_vwap_reject", 50.0, True),

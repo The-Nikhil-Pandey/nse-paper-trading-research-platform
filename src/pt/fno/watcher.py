@@ -14,6 +14,7 @@ from sqlalchemy import select, update
 
 from pt.fno.config import get_fno_settings
 from pt.fno.costs import round_trip
+from pt.fno.learn import eligible_outcome
 from pt.fno.models import FnoEvent, FnoOutcome, FnoSignal, FnoTrade, fno_session
 
 log = logging.getLogger(__name__)
@@ -193,7 +194,7 @@ def throttled(session, underlying: str, setup: str, now: datetime) -> bool:
     cfg = get_fno_settings()
     rows = session.execute(select(FnoOutcome.net).where(
         FnoOutcome.underlying == underlying, FnoOutcome.setup == setup,
-        FnoOutcome.net.isnot(None)).order_by(FnoOutcome.resolved_at.desc())
+        FnoOutcome.net.isnot(None), eligible_outcome()).order_by(FnoOutcome.resolved_at.desc(), FnoOutcome.id.desc())
         .limit(cfg.strategy.throttle_lookback)).scalars().all()
     if len(rows) < cfg.strategy.throttle_min_n:
         return False

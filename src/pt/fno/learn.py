@@ -11,9 +11,10 @@ import logging
 from collections import defaultdict
 from datetime import date, datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, case, delete, func, or_, select
 
-from pt.fno.models import FnoOutcome, FnoStat, fno_session
+from pt.calendar.trading import IST
+from pt.fno.models import FnoOutcome, FnoSignal, FnoStat, FnoTrade, fno_session
 
 log = logging.getLogger(__name__)
 
@@ -31,15 +32,40 @@ def compute_stats(rows: list[tuple[str, str, float, bool]]) -> dict[tuple[str, s
             for k, v in groups.items()}
 
 
+def eligible_outcome():
+    return select(FnoTrade.id).join(FnoSignal, FnoSignal.id == FnoTrade.signal_id).where(
+        FnoTrade.id == FnoOutcome.trade_id,
+        FnoTrade.signal_id == FnoOutcome.signal_id,
+        FnoTrade.trade_date == FnoOutcome.trade_date,
+        FnoTrade.underlying == FnoOutcome.underlying,
+        FnoTrade.setup == FnoOutcome.setup,
+        FnoTrade.side == FnoOutcome.side,
+        FnoTrade.qty_units > 0,
+        FnoTrade.entry_ts >= FnoSignal.frozen_at,
+        FnoTrade.exit_ts >= FnoTrade.entry_ts,
+        FnoTrade.status.in_(["target_hit", "stop_hit", "time_exit"]),
+        FnoOutcome.triggered.is_(True),
+        func.abs(FnoOutcome.net - FnoTrade.net) <= 0.1,
+        func.abs(FnoTrade.gross - FnoTrade.costs - FnoTrade.net) <= 0.1,
+        func.abs(FnoTrade.gross - case((FnoTrade.side == "buy", 1), else_=-1)
+                 * (FnoTrade.exit_price - FnoTrade.entry_price) * FnoTrade.qty_units)
+        <= 0.1 + 0.02 * FnoTrade.qty_units,
+        or_(and_(FnoTrade.side == "buy", FnoTrade.entry_price > FnoSignal.stop,
+                 FnoTrade.entry_price < FnoSignal.target),
+            and_(FnoTrade.side == "sell", FnoTrade.entry_price < FnoSignal.stop,
+                 FnoTrade.entry_price > FnoSignal.target)),
+    ).exists()
+
+
 def learn(day: date | None = None) -> dict:
-    day = day or date.today()
-    naive = datetime.now().replace(tzinfo=None)
+    day = day or datetime.now(IST).date()
+    naive = datetime.now(IST).replace(tzinfo=None)
     with fno_session() as s:
         rows = s.execute(select(FnoOutcome.underlying, FnoOutcome.setup, FnoOutcome.net,
                                 FnoOutcome.win)
                          .where(FnoOutcome.triggered.is_(True), FnoOutcome.net.isnot(None),
-                                FnoOutcome.trade_date <= day)).all()
-        stats = compute_stats([(r[0], r[1], float(r[2]), bool(r[3])) for r in rows])
+                                FnoOutcome.trade_date <= day, eligible_outcome())).all()
+        stats = compute_stats([(r[0], r[1], float(r[2]), float(r[2]) > 0) for r in rows])
         s.execute(delete(FnoStat).where(FnoStat.asof == day))
         for (underlying, setup), v in stats.items():
             s.add(FnoStat(asof=day, underlying=underlying, setup=setup, n=v["n"],

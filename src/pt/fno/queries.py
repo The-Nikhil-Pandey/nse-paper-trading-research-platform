@@ -7,7 +7,8 @@ from datetime import date, timedelta
 
 from sqlalchemy import desc, func, select
 
-from pt.fno.models import FnoSignal, FnoTrade, fno_session
+from pt.fno.learn import eligible_outcome
+from pt.fno.models import FnoOutcome, FnoSignal, FnoTrade, fno_session
 
 
 def _row(t: FnoTrade, sig: FnoSignal | None) -> dict:
@@ -45,7 +46,13 @@ def overview(day: date) -> dict:
             select(FnoTrade.setup, func.count(), func.coalesce(func.sum(FnoTrade.net), 0),
                    func.sum(FnoTrade.net > 0)).where(FnoTrade.net.isnot(None))
             .group_by(FnoTrade.setup)).all()
+        evidence_ids = select(FnoOutcome.trade_id).where(eligible_outcome())
+        evidence = s.execute(select(func.count(FnoTrade.id), func.coalesce(func.sum(FnoTrade.net), 0))
+                             .where(FnoTrade.id.in_(evidence_ids))).one()
         return {
+            "evidence": {"trades": int(evidence[0]), "net": float(evidence[1]),
+                         "excluded_closed": int(total_closed[0] - evidence[0]),
+                         "note": "Recorded totals retain excluded history; eligibility is not proof of profitability."},
             "day": day.isoformat(),
             "today": {"trades": len(closed), "wins": wins,
                       "open": sum(1 for t in today_trades if t.status == "entered"),
