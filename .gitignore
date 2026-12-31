@@ -4,6 +4,10 @@
 !.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+secrets/
+credentials/
 
 # Python
 __pycache__/
@@ -14,6 +18,8 @@ venv/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
+.coverage
+htmlcov/
 build/
 dist/
 
@@ -22,7 +28,13 @@ logs/
 *.log
 artifacts/
 backups/
+*.sql
 *.sql.gz
+*.db
+*.sqlite
+*.sqlite3
+database_dumps/
+private_data/
 
 # Frontend
 node_modules/
