@@ -204,3 +204,5 @@ This repository documents an ongoing engineering and research project. Implement
 ---
 
 For detailed setup, operations and deployment instructions, see `docs/SETUP_AND_OPERATIONS.md`.
+
+For the full research-style technical overview (architecture, strategies, learning methodology, security, audit register and roadmap), see `PROJECT_RESEARCH_AND_TECHNICAL_OVERVIEW.md`.
