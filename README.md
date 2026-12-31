@@ -119,24 +119,30 @@ The following principles are central to the project:
 
 - Paper-only execution.
 - No real-order submission implementation.
-- No future outcome leakage into earlier decisions.
+- Designed and tested to prevent future outcome leakage into earlier decisions (chronological train/validation splits, frozen decision-time feature snapshots and regression tests covering label leakage and same-day model activation).
 - Separation of shadow, replay and executed-paper results.
 - Explicit transaction-cost accounting.
 - Preservation of historical records and exclusion of ineligible evidence.
 - Chronological model development and validation.
 - No unsupported claims of profitability.
 
+## Research Findings So Far
+
+The published reports (`reports/phase2_report.md`, `reports/phase3_report.md`) record negative and partial results that shaped later work:
+
+- The calibrated equity model ranked candidates with holdout AUC ~0.73, but **no pivot setup was profitable after transaction costs** at the configured admission gates; taking all triggers blindly lost ~₹4.9 lakh over the test window, of which ~₹2.3 lakh was transaction costs.
+- Entry-time and market-structure features improved development AUC (0.719 → 0.754), but a six-month replay produced only 7 suggestions and 1 fill — insufficient evidence to claim an edge.
+- These results motivated the F&O engine's stricter evidence gates, shadow-research track and chronological promotion checks rather than stronger return claims.
+
 ## Verification
 
-The documented implementation baseline recorded:
+Test suite last run on **2026-12-31** against commit `cc4853c`:
 
-- 321 tests passed.
-- 5 tests skipped.
-- 68 focused F&O tests passed.
+- 321 tests passed, 5 skipped.
 - Ruff checks clean.
 - Frontend production build successful.
 
-These are historical software-verification results, not a guarantee of current test status or evidence of trading profitability.
+These are software-verification results, not evidence of trading profitability.
 
 To reproduce verification, use the current project environment:
 
@@ -177,6 +183,12 @@ It is not:
 - A guaranteed-profit trading bot.
 - A live-order execution system.
 - A validated automated investment strategy.
+
+## Development and Relevance to AI Agent Research
+
+This platform was built with AI coding assistance. My role covered defining the trading and safety requirements, designing the evidence/cohort rules, deciding admission gates and risk limits, reviewing every repair, testing the system on live market sessions, and debugging real deployment and feed failures.
+
+The platform does not currently include an LLM agent. Its relevance to agent research is methodological: the system is built around verifying claimed evidence against independent observation — frozen decision-time snapshots, cohort-separated outcomes, freshness and accounting checks, and explicit "not ready" results instead of unsupported promotion. I plan to use this evaluation experience and the point-in-time data infrastructure to study whether finance agents' claims about the information they used match their actual tool calls and sources. That is proposed future work, not implemented here.
 
 ## Future Research Directions
 
