@@ -32,8 +32,8 @@ bantime.factor = 2
 bantime.maxtime = 1w
 findtime = 10m
 maxretry = 5
-# never ban the server itself or its docker networks (local apps reach MariaDB via the public IP)
-ignoreip = 127.0.0.1/8 ::1 72.62.135.252 172.16.0.0/12
+# never ban the server itself or its docker networks (local apps may reach MariaDB via the server address)
+ignoreip = 127.0.0.1/8 ::1 __SERVER_IP__ 172.16.0.0/12
 
 [sshd]
 enabled = true
@@ -57,6 +57,8 @@ bantime = 1w
 findtime = 1d
 maxretry = 3
 EOF
+SERVER_IP="${SERVER_IP:-$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')}"
+sed -i "s/__SERVER_IP__/$SERVER_IP/" /etc/fail2ban/jail.d/10-hardening.local
 
 fail2ban-client -t
 systemctl enable --now fail2ban

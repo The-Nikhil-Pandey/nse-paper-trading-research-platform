@@ -1337,7 +1337,6 @@ Read scripts before use. The verification script includes more than passive HTTP
 - `scripts/`: dry runs, smoke checks, environment/dependency support utilities.
 - `tests/`: regression suite mapped in Section 17.
 - `reports/`: historical research reports/metrics, not automatically current performance.
-- `AGENTS.md`: engineering rules and historical notes, some explicitly time-stamped or superseded.
 - `README.md`: original setup guide; several old status/schedule/security descriptions require interpretation against current source.
 
 ### 23.3 Handover checklist for a new collaborator

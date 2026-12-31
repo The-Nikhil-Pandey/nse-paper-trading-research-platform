@@ -1,6 +1,5 @@
 # Overrides when APP_ENV=live (the VPS).
-# DB_HOST in the VPS .env: use the server's own public IP (traffic stays on the machine). The app user exists as
-# pt_app@'%', which matches that address; 'localhost' could be shadowed by an anonymous MariaDB user.
+# DB_HOST and the app user come from the VPS .env; see the private operator notes for host-specific setup.
 app:
   log_level: INFO
   log_dir: /var/log/paper-trading
